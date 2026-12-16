@@ -20,10 +20,14 @@ function log(line: string) {
 
 try {
   const token = input('token')
+  const reportOnly = booleanInput('report-only')
+  if (!reportOnly && token === '') {
+    throw new Error('The token input is empty. Give a token, or set report-only to true.')
+  }
   process.exitCode = await run({
     workspace: process.env.GITHUB_WORKSPACE ?? process.cwd(),
     lockFile: input('lock-file') || 'skills-lock.json',
-    createPullRequest: booleanInput('create-pull-request'),
+    reportOnly,
     repository: process.env.GITHUB_REPOSITORY ?? '',
     ref: process.env.GITHUB_REF ?? '',
     sha: process.env.GITHUB_SHA ?? '',

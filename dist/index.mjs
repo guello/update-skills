@@ -7797,9 +7797,11 @@ const ARCHIVE_TIMEOUT = 6e5;
 var HttpError = class extends Error {
 	name = "HttpError";
 	status;
-	constructor(status, message) {
+	limited;
+	constructor(status, message, limited = false) {
 		super(message);
 		this.status = status;
+		this.limited = limited;
 	}
 };
 function createGitHub(token, api = "https://api.github.com") {
@@ -7819,8 +7821,8 @@ function createGitHub(token, api = "https://api.github.com") {
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
-			const limited = response.headers.get("x-ratelimit-remaining") === "0";
-			throw new HttpError(response.status, `GitHub answered ${response.status} to ${method} ${path.split("?")[0]}${limited ? " (rate limit reached)" : ""}.`);
+			const limited = response.status === 429 || response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0";
+			throw new HttpError(response.status, `GitHub answered ${response.status} to ${method} ${path.split("?")[0]}${limited ? " (rate limit reached)" : ""}.`, limited);
 		}
 		return response;
 	};
@@ -9298,6 +9300,17 @@ async function syncPullRequest(sync) {
 function escapeCommand(value) {
 	return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A").replaceAll("##[", "## [");
 }
+const PULL_REQUEST_ACCESS = "The token cannot write the pull request. Give the job the permissions \"contents: write\" and \"pull-requests: write\". In the repository settings, allow GitHub Actions to create pull requests.";
+function explainDenied(help) {
+	return (error) => {
+		if (error instanceof HttpError && [
+			401,
+			403,
+			404
+		].includes(error.status) && !error.limited) throw new Error(`${help} ${error.message}`, { cause: error });
+		throw error;
+	};
+}
 async function setOutputs(file, outputs) {
 	if (!file) return;
 	const text = Object.entries(outputs).map(([key, value]) => {
@@ -9331,8 +9344,8 @@ async function run(options) {
 		return 1;
 	}
 	const branch = options.ref.startsWith("refs/heads/") ? options.ref.slice(11) : void 0;
-	if (options.createPullRequest && !branch) {
-		log(`::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set create-pull-request to false.`)}`);
+	if (!options.reportOnly && !branch) {
+		log(`::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set report-only to true.`)}`);
 		return 1;
 	}
 	const results = await checkSkills(lock, options.github, workspace, log);
@@ -9343,14 +9356,14 @@ async function run(options) {
 	const updates = results.filter((result) => result.status === "changed");
 	const body = renderReport(results, {
 		lockFile,
-		upgradesLock: options.createPullRequest && lock.version === 1 && updates.length > 0
+		upgradesLock: !options.reportOnly && lock.version === 1 && updates.length > 0
 	});
 	const bodyPath = join(options.tempDir, `update-skills-${randomUUID()}.md`);
 	await mkdir(options.tempDir, { recursive: true });
 	await writeFile(bodyPath, body);
 	if (options.summaryFile) await appendFile(options.summaryFile, body);
 	let pull;
-	if (options.createPullRequest && branch) pull = await syncPullRequest({
+	if (!options.reportOnly && branch) pull = await syncPullRequest({
 		github: options.github,
 		repo: repoOf(options.repository),
 		base: branch,
@@ -9361,7 +9374,7 @@ async function run(options) {
 		workspace,
 		body,
 		log
-	});
+	}).catch(explainDenied(PULL_REQUEST_ACCESS));
 	const changed = updates.map((result) => ({
 		name: result.name,
 		source: result.repo ? `${result.repo.owner}/${result.repo.repo}` : "",
@@ -9401,10 +9414,12 @@ function log(line) {
 }
 try {
 	const token = input("token");
+	const reportOnly = booleanInput("report-only");
+	if (!reportOnly && token === "") throw new Error("The token input is empty. Give a token, or set report-only to true.");
 	process.exitCode = await run({
 		workspace: process.env.GITHUB_WORKSPACE ?? process.cwd(),
 		lockFile: input("lock-file") || "skills-lock.json",
-		createPullRequest: booleanInput("create-pull-request"),
+		reportOnly,
 		repository: process.env.GITHUB_REPOSITORY ?? "",
 		ref: process.env.GITHUB_REF ?? "",
 		sha: process.env.GITHUB_SHA ?? "",

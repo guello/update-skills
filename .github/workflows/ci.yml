@@ -72,7 +72,7 @@ jobs:
         uses: ./ # zizmor: ignore[self-repository]
         with:
           lock-file: __tests__/fixtures/skills-lock.json
-          create-pull-request: false
+          report-only: true
       - env:
           CHANGED: ${{ steps.update.outputs.changed }}
           BODY_PATH: ${{ steps.update.outputs.body-path }}

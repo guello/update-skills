@@ -10,12 +10,12 @@ inputs:
     description: Path of the skills lock file, relative to the workspace.
     required: false
     default: skills-lock.json
-  create-pull-request:
-    description: Open or update one pull request with the updates. Set to false to only report them.
+  report-only:
+    description: Set to true to only report the updates and write nothing to the repository.
     required: false
-    default: 'true'
+    default: 'false'
   token:
-    description: Token that reads the upstream repositories and, when create-pull-request is true, writes the pull request branch, the pull request and its labels.
+    description: Token that reads the upstream repositories and, when report-only is false, writes the pull request branch, the pull request and its labels.
     required: false
     default: ${{ github.token }}
 

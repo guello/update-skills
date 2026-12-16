@@ -101,7 +101,7 @@ describe('run', () => {
     const lines: string[] = []
     const code = await run({
       ...options,
-      createPullRequest: false,
+      reportOnly: true,
       github,
       log: line => lines.push(line),
     })
@@ -153,7 +153,7 @@ describe('run', () => {
     const lines: string[] = []
     const code = await run({
       ...options,
-      createPullRequest: true,
+      reportOnly: false,
       github,
       log: line => lines.push(line),
     })
@@ -198,7 +198,7 @@ describe('run', () => {
     state.branch = sha('c')
     state.branchTree = 'new-tree'
     state.closedHead = state.branch
-    const runOnce = () => run({ ...options, createPullRequest: true, github, log: () => {} })
+    const runOnce = () => run({ ...options, reportOnly: false, github, log: () => {} })
 
     expect(await runOnce()).toBe(0)
     expect(writes).toEqual(['createTree'])
@@ -226,7 +226,7 @@ describe('run', () => {
     }
     const options = await setUp(lockFile, v1)
     const { github, state } = fakeGitHub(UPSTREAM)
-    const code = await run({ ...options, createPullRequest: true, github, log: () => {} })
+    const code = await run({ ...options, reportOnly: false, github, log: () => {} })
 
     expect(code).toBe(0)
     expect(state.created).toMatchObject({
@@ -262,7 +262,7 @@ describe('run', () => {
     const lines: string[] = []
     const code = await run({
       ...options,
-      createPullRequest: true,
+      reportOnly: false,
       github,
       log: line => lines.push(line),
     })
@@ -281,7 +281,7 @@ describe('run', () => {
     const lines: string[] = []
     await run({
       ...options,
-      createPullRequest: false,
+      reportOnly: true,
       github: {
         ...github,
         resolveCommit: () => Promise.reject(new Error('bad\n::error::x')),

@@ -35,11 +35,11 @@ In the repository settings, enable "Allow GitHub Actions to create and approve p
 
 All inputs are optional.
 
-| Input                 | Default               | Description                                                                                                                                   |
-| --------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lock-file`           | `skills-lock.json`    | Path of the lock file, relative to the workspace. The file must be inside the workspace.                                                      |
-| `create-pull-request` | `true`                | Open or update one pull request with the updates. Set to `false` to only report them.                                                         |
-| `token`               | `${{ github.token }}` | Token that reads the upstream repositories. When `create-pull-request` is `true`, it also writes the branch, the pull request and the labels. |
+| Input         | Default               | Description                                                                                                                            |
+| ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `lock-file`   | `skills-lock.json`    | Path of the lock file, relative to the workspace. The file must be inside the workspace.                                               |
+| `report-only` | `false`               | Set to `true` to only report the updates and write nothing to the repository.                                                          |
+| `token`       | `${{ github.token }}` | Token that reads the upstream repositories. When `report-only` is `false`, it also writes the branch, the pull request and the labels. |
 
 ## Outputs
 
@@ -55,10 +55,10 @@ The action also writes the report to the job summary.
 
 ## Permissions
 
-| Mode                                       | Job permissions                           | Repository setting                                                                                               |
-| ------------------------------------------ | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Report only (`create-pull-request: false`) | `contents: read`                          | None.                                                                                                            |
-| Pull request (default)                     | `contents: write`, `pull-requests: write` | Settings > Actions > General > Workflow permissions: "Allow GitHub Actions to create and approve pull requests". |
+| Mode                              | Job permissions                           | Repository setting                                                                                               |
+| --------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Report only (`report-only: true`) | `contents: read`                          | None.                                                                                                            |
+| Pull request (default)            | `contents: write`, `pull-requests: write` | Settings > Actions > General > Workflow permissions: "Allow GitHub Actions to create and approve pull requests". |
 
 - For a repository in an organization, an organization owner can also manage this setting in the organization settings.
 - The action creates the labels `dependencies` and `skills` when they do not exist. When the token cannot create or add a label, the pull request goes on without it.
@@ -157,7 +157,7 @@ When you close the pull request, keep its branch. The action does not open the p
 
 ### Report only
 
-Set `create-pull-request` to `false` and give the job `contents: read`. This example also opens an issue with the report:
+Set `report-only` to `true` and give the job `contents: read`. This example also opens an issue with the report:
 
 ```yaml
 jobs:
@@ -173,7 +173,7 @@ jobs:
       - id: update
         uses: guello/update-skills@v1
         with:
-          create-pull-request: false
+          report-only: true
       - if: steps.update.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -231,7 +231,7 @@ To get no change until you update the workflow, replace `v1` with the full commi
 3. It downloads the tarball of that commit and finds the skill folder. It uses the `skillPath` from the lock, else the `SKILL.md` that declares the name of the skill.
 4. It calculates the content hash of the skill folder like the skills CLI does, and compares it with the `computedHash` in the lock.
 5. For each changed skill, it calculates the diff locally and writes the report.
-6. When `create-pull-request` is `true`, it makes the commit and updates the pull request through the GitHub REST API.
+6. When `report-only` is `false`, it makes the commit and updates the pull request through the GitHub REST API.
 
 The diff base depends on the lock version:
 
@@ -252,7 +252,7 @@ The diff base depends on the lock version:
 - When the body is longer than the limit of GitHub, the action shortens the diffs first and tells you. The table, the file lists and the compare links stay complete.
 - The action replaces the branch of the pull request on each change. Commits that you push to that branch are lost.
 - All runs for one lock file use the same branch for the pull request. Run the workflow on one base branch only.
-- In pull request mode, the workflow must run on a branch. On a tag or a pull request ref, set `create-pull-request` to `false`.
+- In pull request mode, the workflow must run on a branch. On a tag or a pull request ref, set `report-only` to `true`.
 
 The step fails when the lock file is missing, is not valid, or is outside the workspace. The step also fails when the action cannot check a skill. In that case, the action first writes the report and updates the pull request for the other skills.
 

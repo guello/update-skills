@@ -3,7 +3,7 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { checkSkills } from './check.ts'
-import type { GitHub, PullRequest } from './github.ts'
+import { type GitHub, HttpError, type PullRequest } from './github.ts'
 import { LockError, type Repo, readLock } from './lock.ts'
 import { compareLink, renderReport } from './markdown.ts'
 import { syncPullRequest } from './pull-request.ts'
@@ -11,7 +11,7 @@ import { syncPullRequest } from './pull-request.ts'
 export interface RunOptions {
   workspace: string
   lockFile: string
-  createPullRequest: boolean
+  reportOnly: boolean
   repository: string
   ref: string
   sha: string
@@ -28,6 +28,18 @@ export function escapeCommand(value: string) {
     .replaceAll('\r', '%0D')
     .replaceAll('\n', '%0A')
     .replaceAll('##[', '## [')
+}
+
+const PULL_REQUEST_ACCESS =
+  'The token cannot write the pull request. Give the job the permissions "contents: write" and "pull-requests: write". In the repository settings, allow GitHub Actions to create pull requests.'
+
+function explainDenied(help: string) {
+  return (error: unknown): never => {
+    if (error instanceof HttpError && [401, 403, 404].includes(error.status) && !error.limited) {
+      throw new Error(`${help} ${error.message}`, { cause: error })
+    }
+    throw error
+  }
 }
 
 async function setOutputs(file: string | undefined, outputs: Record<string, string>) {
@@ -70,9 +82,9 @@ export async function run(options: RunOptions) {
   const branch = options.ref.startsWith('refs/heads/')
     ? options.ref.slice('refs/heads/'.length)
     : undefined
-  if (options.createPullRequest && !branch) {
+  if (!options.reportOnly && !branch) {
     log(
-      `::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set create-pull-request to false.`)}`,
+      `::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set report-only to true.`)}`,
     )
     return 1
   }
@@ -93,7 +105,7 @@ export async function run(options: RunOptions) {
   const updates = results.filter(result => result.status === 'changed')
   const body = renderReport(results, {
     lockFile,
-    upgradesLock: options.createPullRequest && lock.version === 1 && updates.length > 0,
+    upgradesLock: !options.reportOnly && lock.version === 1 && updates.length > 0,
   })
   const bodyPath = join(options.tempDir, `update-skills-${randomUUID()}.md`)
   await mkdir(options.tempDir, { recursive: true })
@@ -101,7 +113,7 @@ export async function run(options: RunOptions) {
   if (options.summaryFile) await appendFile(options.summaryFile, body)
 
   let pull: PullRequest | undefined
-  if (options.createPullRequest && branch) {
+  if (!options.reportOnly && branch) {
     pull = await syncPullRequest({
       github: options.github,
       repo: repoOf(options.repository),
@@ -113,7 +125,7 @@ export async function run(options: RunOptions) {
       workspace,
       body,
       log,
-    })
+    }).catch(explainDenied(PULL_REQUEST_ACCESS))
   }
 
   const changed = updates.map(result => ({

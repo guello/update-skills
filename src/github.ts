@@ -53,10 +53,12 @@ const ARCHIVE_TIMEOUT = 600_000
 export class HttpError extends Error {
   override readonly name = 'HttpError'
   readonly status: number
+  readonly limited: boolean
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, limited = false) {
     super(message)
     this.status = status
+    this.limited = limited
   }
 }
 
@@ -87,10 +89,14 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
     })
     if (!response.ok) {
       await response.body?.cancel()
-      const limited = response.headers.get('x-ratelimit-remaining') === '0'
+      const limited =
+        response.status === 429 ||
+        response.headers.has('retry-after') ||
+        response.headers.get('x-ratelimit-remaining') === '0'
       throw new HttpError(
         response.status,
         `GitHub answered ${response.status} to ${method} ${path.split('?')[0]}${limited ? ' (rate limit reached)' : ''}.`,
+        limited,
       )
     }
     return response
