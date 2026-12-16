@@ -64,6 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,9 +74,27 @@ jobs:
         with:
           lock-file: __tests__/fixtures/skills-lock.json
           report-only: true
+      - id: update-global
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          lock-file: __tests__/fixtures/.skill-lock.json
+          report-only: true
       - env:
-          CHANGED: ${{ steps.update.outputs.changed }}
           BODY_PATH: ${{ steps.update.outputs.body-path }}
+          GLOBAL_BODY_PATH: ${{ steps.update-global.outputs.body-path }}
         run: |
-          echo "changed: $CHANGED"
-          test -s "$BODY_PATH"
+          grep -F 'anthropics/skills/compare/' "$BODY_PATH"
+          grep -F 'anthropics/skills/compare/' "$GLOBAL_BODY_PATH"
+          grep -F 'npx skills update -g' "$GLOBAL_BODY_PATH"
+      - name: Write a global lock without skills
+        run: echo '{"version":3,"skills":{}}' > empty-lock.json
+      - name: Search for an open issue with the workflow token
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          lock-file: empty-lock.json
+      - name: Check the account that the action searches for
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          login="$(gh api graphql -f query='query { viewer { login } }' --jq .data.viewer.login)"
+          test "$login" = 'github-actions[bot]'
