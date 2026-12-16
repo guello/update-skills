@@ -1,0 +1,16 @@
+#!/bin/sh
+
+set -eu
+
+if command -v shellcheck >/dev/null; then
+  shellcheck .githooks/*
+else
+  echo 'pre-push: shellcheck is not installed, so its check is skipped. Install it with: brew install shellcheck' >&2
+fi
+
+pnpm run ci
+
+if [ -n "$(git status --porcelain -- dist)" ]; then
+  echo 'pre-push: dist is out of date. Run pnpm run build and commit the result.' >&2
+  exit 1
+fi

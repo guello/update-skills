@@ -1,0 +1,6 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": ["__tests__/**/*.test.ts", "*.config.ts"],
+  "project": ["src/**/*.ts", "__tests__/**/*.ts", "*.config.ts"],
+  "ignoreBinaries": ["actionlint", "shellcheck", "zizmor"]
+}
