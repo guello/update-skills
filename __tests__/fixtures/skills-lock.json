@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "skill-creator": {
+      "commit": "b0cbd3df1533b396d281a6886d5132f623393a9c",
+      "computedHash": "29885b078adc461d00ceacc0dd15650c2f04f41463125d9daf4fed697e02fdaf",
+      "skillPath": "skills/skill-creator/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

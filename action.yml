@@ -1,0 +1,36 @@
+name: Update Skills Lock
+description: Find the agent skills in skills-lock.json that changed upstream and open one rolling pull request with the diff.
+author: guello
+branding:
+  icon: refresh-cw
+  color: purple
+
+inputs:
+  lock-file:
+    description: Path of the skills lock file, relative to the workspace.
+    required: false
+    default: skills-lock.json
+  create-pull-request:
+    description: Open or update one pull request with the updates. Set to false to only report them.
+    required: false
+    default: 'true'
+  token:
+    description: Token that reads the upstream repositories and, when create-pull-request is true, writes the pull request branch, the pull request and its labels.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  changed:
+    description: '`true` when at least one skill changed upstream, else `false`.'
+  changed-skills:
+    description: JSON array of the changed skills, each with `name`, `source`, `from`, `to` and `compareUrl`.
+  body-path:
+    description: Path of a Markdown file with the report, also used as the pull request body.
+  pull-request-number:
+    description: Number of the pull request that the action opened or updated, else empty.
+  pull-request-url:
+    description: URL of the pull request that the action opened or updated, else empty.
+
+runs:
+  using: node24
+  main: dist/index.mjs
