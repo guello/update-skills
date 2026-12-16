@@ -41,7 +41,7 @@ async function tarball(files: Files, prefix: string) {
   await writeFiles(join(root, prefix), files)
   const chunks: Buffer[] = []
   for await (const chunk of create({ gzip: true, cwd: root, portable: true }, [prefix])) {
-    chunks.push(Buffer.from(chunk as Uint8Array))
+    chunks.push(Buffer.from(chunk))
   }
   return Buffer.concat(chunks)
 }
