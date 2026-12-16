@@ -208,6 +208,7 @@ The action opens one issue for each global lock file. The issue has the same rep
 - When you close the issue, the action does not open it again for the same updates. A new update opens a new issue.
 - The action finds its issue by the account of the token and by a hidden comment in the first line of the body. It does not change an issue from another account. When you change to a token of another account, close the old issue.
 - Do not edit the body of the issue, because the next run replaces it.
+- Keep the `concurrency` group in the workflow. Without it, two runs at the same time can open two issues. The next run then closes the newer issue as a duplicate.
 
 When the `ref` of a skill is a full commit SHA, the skill is pinned. The report shows when the default branch has a different version, but a pinned skill does not open an issue or keep it open. This is also true for a project lock and its pull request.
 
