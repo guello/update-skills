@@ -112,7 +112,7 @@ describe('run', () => {
       'Checking acme/skills',
       'changed  alpha',
       'current  beta',
-      'skipped  local: The source is not a GitHub repository.',
+      'skipped  local: The source is not a repository on github.com.',
     ])
     const out = await outputs(options.outputFile)
     expect(out.changed).toBe('true')
@@ -174,7 +174,7 @@ describe('run', () => {
     })
     expect(state.labels).toEqual(['dependencies'])
     expect(lines).toContain(
-      'The label skills does not exist and the token cannot create it. The pull request goes on without it.',
+      'The label skills does not exist and the token cannot create it, so the action does not add it.',
     )
     const changes = state.changes ?? []
     expect(changes.map(change => [change.path, change.executable ?? false])).toEqual([
@@ -252,6 +252,25 @@ describe('run', () => {
           skillPath: 'skills/beta/SKILL.md',
         },
       },
+    })
+  })
+
+  it('keeps the commit of a pinned skill when it converts a version 1 lock', async () => {
+    const entry = { source: 'acme/skills', sourceType: 'github' }
+    const options = await setUp('skills-lock.json', {
+      version: 1,
+      skills: {
+        alpha: { ...entry, ref: OLD, computedHash: legacySkillHash(skillFiles(ALPHA_OLD)) },
+        beta: { ...entry, computedHash: 'old' },
+      },
+    })
+    const { github, state } = fakeGitHub(UPSTREAM)
+    const lines: string[] = []
+    await run({ ...options, reportOnly: false, github, log: line => lines.push(line) })
+
+    expect(lines.join('\n')).toContain('pinned   alpha')
+    expect(JSON.parse(state.changes?.[0]?.content?.toString() ?? '')).toMatchObject({
+      skills: { alpha: { commit: OLD, computedHash: skillHash(skillFiles(ALPHA_OLD)) } },
     })
   })
 

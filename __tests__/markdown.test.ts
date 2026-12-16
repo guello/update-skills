@@ -33,7 +33,7 @@ function changed(
   }
 }
 
-const options = { lockFile: 'skills-lock.json', upgradesLock: false }
+const options = { lockFile: 'skills-lock.json', global: false, upgradesLock: false }
 
 describe('renderReport', () => {
   it('keeps hostile commit messages and file names inert', () => {

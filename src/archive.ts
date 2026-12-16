@@ -41,18 +41,23 @@ export async function readArchive(chunks: AsyncIterable<Uint8Array> | Iterable<U
   return archive
 }
 
-export function skillFiles(archive: Archive, dir: string) {
+export function skillFiles(archive: Archive, dir: string, showLinks = false): SkillFile[] {
   const prefix = dir === '' ? '' : `${dir}/`
   const inside = (path: string) => path.startsWith(prefix)
   const link = [...archive.links.keys()].find(
     path => inside(path) && isHashedPath(path.slice(prefix.length)),
   )
-  if (link !== undefined) {
+  if (link !== undefined && !showLinks) {
     throw new Error(
       `The skill folder contains a link (${link}), which this action does not follow.`,
     )
   }
-  return [...archive.files.values()]
+  const links = [...archive.links].map(([path, target]) => ({
+    path,
+    content: Buffer.from(target),
+    executable: false,
+  }))
+  return [...archive.files.values(), ...links]
     .filter(file => inside(file.path))
     .map(file => ({
       path: file.path.slice(prefix.length),

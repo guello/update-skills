@@ -3,9 +3,10 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { checkSkills } from './check.ts'
-import { type GitHub, HttpError, type PullRequest } from './github.ts'
+import { type GitHub, HttpError, type Issue, type PullRequest } from './github.ts'
+import { issueMarker, syncIssue } from './issue.ts'
 import { LockError, type Repo, readLock } from './lock.ts'
-import { compareLink, renderReport } from './markdown.ts'
+import { BODY_LIMIT, compareLink, renderReport } from './markdown.ts'
 import { syncPullRequest } from './pull-request.ts'
 
 export interface RunOptions {
@@ -33,9 +34,16 @@ export function escapeCommand(value: string) {
 const PULL_REQUEST_ACCESS =
   'The token cannot write the pull request. Give the job the permissions "contents: write" and "pull-requests: write". In the repository settings, allow GitHub Actions to create pull requests.'
 
+const ISSUE_ACCESS =
+  'The token cannot write the issue. Give the job the permission "issues: write", and make sure that the repository has issues enabled.'
+
 function explainDenied(help: string) {
   return (error: unknown): never => {
-    if (error instanceof HttpError && [401, 403, 404].includes(error.status) && !error.limited) {
+    if (
+      error instanceof HttpError &&
+      [401, 403, 404, 410].includes(error.status) &&
+      !error.limited
+    ) {
       throw new Error(`${help} ${error.message}`, { cause: error })
     }
     throw error
@@ -82,7 +90,8 @@ export async function run(options: RunOptions) {
   const branch = options.ref.startsWith('refs/heads/')
     ? options.ref.slice('refs/heads/'.length)
     : undefined
-  if (!options.reportOnly && !branch) {
+  const global = lock.version === 3
+  if (!options.reportOnly && !global && !branch) {
     log(
       `::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set report-only to true.`)}`,
     )
@@ -103,17 +112,26 @@ export async function run(options: RunOptions) {
     }
   }
   const updates = results.filter(result => result.status === 'changed')
-  const body = renderReport(results, {
-    lockFile,
-    upgradesLock: !options.reportOnly && lock.version === 1 && updates.length > 0,
-  })
+  const upgradesLock = !options.reportOnly && lock.version === 1 && updates.length > 0
+  const marker = global ? `${issueMarker(lockFile, updates)}\n` : ''
+  const body = renderReport(results, { lockFile, global, upgradesLock }, BODY_LIMIT - marker.length)
   const bodyPath = join(options.tempDir, `update-skills-${randomUUID()}.md`)
   await mkdir(options.tempDir, { recursive: true })
   await writeFile(bodyPath, body)
   if (options.summaryFile) await appendFile(options.summaryFile, body)
 
   let pull: PullRequest | undefined
-  if (!options.reportOnly && branch) {
+  let issue: Issue | undefined
+  if (!options.reportOnly && global) {
+    issue = await syncIssue({
+      github: options.github,
+      repo: repoOf(options.repository),
+      results,
+      lockFile,
+      body: marker + body,
+      log,
+    }).catch(explainDenied(ISSUE_ACCESS))
+  } else if (!options.reportOnly && branch) {
     pull = await syncPullRequest({
       github: options.github,
       repo: repoOf(options.repository),
@@ -141,6 +159,8 @@ export async function run(options: RunOptions) {
     'body-path': bodyPath,
     'pull-request-number': pull ? String(pull.number) : '',
     'pull-request-url': pull?.url ?? '',
+    'issue-number': issue ? String(issue.number) : '',
+    'issue-url': issue?.url ?? '',
   })
   return results.some(result => result.status === 'failed') ? 1 : 0
 }

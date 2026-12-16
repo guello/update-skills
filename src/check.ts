@@ -14,7 +14,7 @@ import {
 } from './hash.ts'
 import { type Lock, type LockEntry, type Repo, commitOf, githubRepo, isCommit } from './lock.ts'
 
-type Status = 'changed' | 'current' | 'skipped' | 'failed'
+type Status = 'changed' | 'current' | 'pinned' | 'skipped' | 'failed'
 
 export interface Result {
   name: string
@@ -30,6 +30,7 @@ export interface Result {
   files?: SkillFile[]
   previous?: SkillFile[]
   baseVerified?: boolean
+  latest?: string
   commits?: Commit[]
   totalCommits?: number
   installed?: SkillFile[]
@@ -126,6 +127,26 @@ function lockedHash(files: SkillFile[], entry: LockEntry, version: number) {
   return (version === 1 ? legacySkillHash(files) : skillHash(files)) === entry.computedHash
 }
 
+async function commitsBetween(github: GitHub, repo: Repo, from: string, to: string, dir: string) {
+  try {
+    const compared = await github.compare(repo, from, to)
+    const touching = dir === '' ? undefined : await github.pathCommits(repo, to, dir)
+    return {
+      commits: compared.commits.filter(commit => touching?.has(commit.sha) ?? true).toReversed(),
+      totalCommits: compared.total,
+    }
+  } catch {
+    return {}
+  }
+}
+
+interface Target {
+  name: string
+  entry: LockEntry
+  repo: Repo
+  sha: string
+}
+
 interface Context {
   github: GitHub
   workspace: string
@@ -133,19 +154,71 @@ interface Context {
   archiveAt: (repo: Repo, sha: string) => Promise<Archive>
 }
 
-async function checkSkill(
-  context: Context,
-  { name, entry, repo, sha }: { name: string; entry: LockEntry; repo: Repo; sha: string },
+function installedName(entry: LockEntry, name: string, files: SkillFile[]) {
+  return typeof entry.skillName === 'string' &&
+    declaredName(files.find(file => file.path === 'SKILL.md')) !== name
+    ? renameSkill(files, name)
+    : files
+}
+
+async function checkGlobalSkill(
+  { github, workspace, archiveAt }: Context,
+  { name, entry, repo, sha }: Target,
 ): Promise<Result> {
+  const locked = typeof entry.skillFolderHash === 'string' ? entry.skillFolderHash : ''
+  const lockedPath =
+    typeof entry.skillPath === 'string' && isSafeSkillPath(entry.skillPath)
+      ? entry.skillPath
+      : undefined
+  const from = commitOf(entry)
+  const isLocked = (hashes: string[], files: () => SkillFile[]) =>
+    locked !== '' &&
+    (hashes.includes(locked) || (locked.length === 64 && skillHash(files()) === locked))
+  const atLock =
+    lockedPath === undefined ? [] : await github.folderHashes(repo, sha, dirOf(lockedPath))
+  const base = { name, entry, repo, from, to: sha }
+  if (locked !== '' && atLock.includes(locked)) return { ...base, status: 'current' }
+
+  const archive = await archiveAt(repo, sha)
+  const lookup = typeof entry.skillName === 'string' ? entry.skillName : name
+  const skillPath = locateSkill(archive, entry, lookup)
+  const dir = dirOf(skillPath)
+  const raw = skillFiles(archive, dir, true)
+  const hashes = skillPath === lockedPath ? atLock : await github.folderHashes(repo, sha, dir)
+  if (skillPath === lockedPath && isLocked(hashes, () => raw)) {
+    return { ...base, status: 'current' }
+  }
+  const change = { ...base, status: 'changed' as const, dir, skillPath, latest: hashes[0] }
+
+  if (from && lockedPath !== undefined) {
+    const old = await archiveAt(repo, from).catch(() => {})
+    if (old?.files.has(lockedPath)) {
+      const before = skillFiles(old, dirOf(lockedPath), true)
+      const oldHashes = await github.folderHashes(repo, from, dirOf(lockedPath)).catch(() => [])
+      return {
+        ...change,
+        files: installedName(entry, name, raw),
+        previous: installedName(entry, name, before),
+        baseVerified: isLocked(oldHashes, () => before),
+        ...(await commitsBetween(github, repo, from, sha, dir)),
+      }
+    }
+  }
+  const hashed = (files: SkillFile[]) => files.filter(file => isHashedPath(file.path))
+  const installed = await readInstalled(workspace, name)
+  return {
+    ...change,
+    files: hashed(installedName(entry, name, raw)),
+    previous: installed && hashed(installed),
+  }
+}
+
+async function checkSkill(context: Context, { name, entry, repo, sha }: Target): Promise<Result> {
   const archive = await context.archiveAt(repo, sha)
   const lookup = typeof entry.skillName === 'string' ? entry.skillName : name
   const skillPath = locateSkill(archive, entry, lookup)
   const dir = dirOf(skillPath)
-  const named = (files: SkillFile[]) =>
-    typeof entry.skillName === 'string' &&
-    declaredName(files.find(file => file.path === 'SKILL.md')) !== name
-      ? renameSkill(files, name)
-      : files
+  const named = (files: SkillFile[]) => installedName(entry, name, files)
   const all = skillFiles(archive, dir)
   const files = named(all.filter(file => isHashedPath(file.path)))
   const computedHash = skillHash(files)
@@ -184,19 +257,31 @@ async function checkSkill(
     baseVerified = lockedHash(installed, entry, context.version)
   }
 
-  let commits: Commit[] | undefined
-  let totalCommits: number | undefined
-  if (from) {
-    try {
-      const compared = await context.github.compare(repo, from, sha)
-      const touching = dir === '' ? undefined : await context.github.pathCommits(repo, sha, dir)
-      commits = compared.commits.filter(commit => touching?.has(commit.sha) ?? true).toReversed()
-      totalCommits = compared.total
-    } catch {
-      commits = undefined
+  const history = from ? await commitsBetween(context.github, repo, from, sha, dir) : {}
+  return { ...base, status: 'changed', from, previous, baseVerified, ...history }
+}
+
+async function checkPin(
+  github: GitHub,
+  check: (target: Target) => Promise<Result>,
+  pinned: Target,
+  result: Result,
+): Promise<Result> {
+  const pin = `The lock pins this skill to commit ${pinned.sha.slice(0, 7)}.`
+  try {
+    const sha = await github.resolveCommit(pinned.repo, 'HEAD')
+    const newest = await check({ ...pinned, sha })
+    if (newest.status === 'current') return result
+    const reason = `${pin} The default branch has a different version at commit ${sha.slice(0, 7)}.`
+    return { ...result, status: 'pinned', reason }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return {
+      ...result,
+      status: 'pinned',
+      reason: `${pin} The default branch could not be checked: ${reason}`,
     }
   }
-  return { ...base, status: 'changed', from, previous, baseVerified, commits, totalCommits }
 }
 
 export async function checkSkills(
@@ -214,16 +299,16 @@ export async function checkSkills(
     return cached
   }
   const context: Context = { github, workspace, version: lock.version, archiveAt }
+  const check = (target: Target) =>
+    lock.version === 3 ? checkGlobalSkill(context, target) : checkSkill(context, target)
   const groups = new Map<string, { repo: Repo; ref: string; names: string[] }>()
   for (const [name, entry] of Object.entries(lock.skills)) {
     const repo = githubRepo(entry)
-    if (!repo) {
-      results.push({
-        name,
-        entry,
-        status: 'skipped',
-        reason: 'The source is not a GitHub repository.',
-      })
+    if (!repo || (lock.version === 3 && typeof entry.skillPath !== 'string')) {
+      const reason = repo
+        ? 'The lock does not record the path of the skill, so the skills CLI cannot update it. Add the skill again.'
+        : 'The source is not a repository on github.com.'
+      results.push({ name, entry, status: 'skipped', reason })
       continue
     }
     const ref = typeof entry.ref === 'string' && entry.ref !== '' ? entry.ref : 'HEAD'
@@ -248,7 +333,10 @@ export async function checkSkills(
     for (const name of names) {
       const entry = lock.skills[name] ?? {}
       try {
-        results.push(await checkSkill(context, { name, entry, repo, sha }))
+        const target = { name, entry, repo, sha }
+        const result = await check(target)
+        const isPin = result.status === 'current' && isCommit(ref.toLowerCase())
+        results.push(isPin ? await checkPin(github, check, target, result) : result)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         results.push({ name, entry, status: 'failed', reason, repo, to: sha })

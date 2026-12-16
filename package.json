@@ -1,7 +1,7 @@
 {
   "name": "update-skills",
   "private": true,
-  "description": "GitHub Action that updates the agent skills in skills-lock.json with one rolling pull request.",
+  "description": "GitHub Action that reports updates of agent skills in one rolling pull request or issue.",
   "license": "MIT",
   "author": "Gabriele Canepa",
   "repository": {

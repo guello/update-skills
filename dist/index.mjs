@@ -7781,12 +7781,17 @@ async function readArchive(chunks) {
 	}
 	return archive;
 }
-function skillFiles(archive, dir) {
+function skillFiles(archive, dir, showLinks = false) {
 	const prefix = dir === "" ? "" : `${dir}/`;
 	const inside = (path) => path.startsWith(prefix);
 	const link = [...archive.links.keys()].find((path) => inside(path) && isHashedPath(path.slice(prefix.length)));
-	if (link !== void 0) throw new Error(`The skill folder contains a link (${link}), which this action does not follow.`);
-	return [...archive.files.values()].filter((file) => inside(file.path)).map((file) => ({
+	if (link !== void 0 && !showLinks) throw new Error(`The skill folder contains a link (${link}), which this action does not follow.`);
+	const links = [...archive.links].map(([path, target]) => ({
+		path,
+		content: Buffer.from(target),
+		executable: false
+	}));
+	return [...archive.files.values(), ...links].filter((file) => inside(file.path)).map((file) => ({
 		path: file.path.slice(prefix.length),
 		content: file.content,
 		executable: file.executable
@@ -7795,6 +7800,7 @@ function skillFiles(archive, dir) {
 // src/github.ts
 const API_TIMEOUT = 6e4;
 const ARCHIVE_TIMEOUT = 6e5;
+const MAX_ISSUE_PAGES = 10;
 const RETRY_DELAYS = [1e3, 5e3];
 var HttpError = class extends Error {
 	name = "HttpError";
@@ -7852,6 +7858,22 @@ function createGitHub(token, api = "https://api.github.com") {
 		message: item.commit.message,
 		date: item.commit.committer?.date ?? ""
 	});
+	const toIssue = (item) => ({
+		number: item.number,
+		url: item.html_url,
+		author: item.user?.login ?? "",
+		body: item.body ?? ""
+	});
+	const trees = /* @__PURE__ */ new Map();
+	const readTree = async (repo, sha) => {
+		const { tree, truncated } = await json("GET", `${repoPath(repo)}/git/trees/${sha}?recursive=1`);
+		const folders = tree.filter((item) => item.type === "tree");
+		return {
+			folders: new Map(folders.map((item) => [item.path, item.sha])),
+			truncated
+		};
+	};
+	const commitTree = async (repo, sha) => (await json("GET", `${repoPath(repo)}/git/commits/${sha}`)).tree.sha;
 	const missing = async (call) => {
 		let result;
 		try {
@@ -7880,7 +7902,35 @@ function createGitHub(token, api = "https://api.github.com") {
 			return new Set(items.map((item) => item.sha));
 		},
 		branchSha: async (repo, branch) => (await missing(() => json("GET", `${repoPath(repo)}/git/ref/heads/${branch}`)))?.object.sha,
-		commitTree: async (repo, sha) => (await json("GET", `${repoPath(repo)}/git/commits/${sha}`)).tree.sha,
+		folderHashes: async (repo, sha, dir) => {
+			if (dir === "") return [sha, await commitTree(repo, sha)];
+			const key = `${repo.owner}/${repo.repo}@${sha}`;
+			const tree = trees.get(key) ?? readTree(repo, sha);
+			trees.set(key, tree);
+			const { folders, truncated } = await tree;
+			const hash = folders.get(dir);
+			if (hash === void 0 && truncated) throw new Error("The source repository has too many files for the GitHub API.");
+			return hash === void 0 ? [] : [hash];
+		},
+		login: async () => {
+			const { data } = await json("POST", "/graphql", { query: "query { viewer { login } }" });
+			if (!data?.viewer) throw new Error("GitHub did not tell which account the token belongs to.");
+			return data.viewer.login;
+		},
+		issues: async (repo, author, state) => {
+			const found = [];
+			for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+				const items = await json("GET", `${repoPath(repo)}/issues?state=${state}&creator=${encodeURIComponent(author)}&sort=updated&direction=desc&per_page=100&page=${page}`);
+				found.push(...items.filter((item) => !item.pull_request).map((item) => toIssue(item)));
+				if (items.length < 100) break;
+			}
+			return found;
+		},
+		createIssue: async (repo, issue) => toIssue(await json("POST", `${repoPath(repo)}/issues`, issue)),
+		updateIssue: async (repo, number, issue) => {
+			await send("PATCH", `${repoPath(repo)}/issues/${number}`, issue);
+		},
+		commitTree,
 		createTree: async (repo, base, changes) => {
 			const tree = await Promise.all(changes.map(async (change) => {
 				if (change.content === void 0) return {
@@ -7981,7 +8031,12 @@ async function readLock(path, label) {
 		throw new LockError(`The lock file ${label} is not valid JSON.`);
 	}
 	if (!isLock(parsed)) throw new LockError(`The lock file ${label} must be an object with "version" and "skills".`);
-	if (parsed.version !== 1 && parsed.version !== 2) throw new LockError(`The lock file ${label} has version ${parsed.version}. This action reads versions 1 and 2.`);
+	if (![
+		1,
+		2,
+		3
+	].includes(parsed.version)) throw new LockError(`The lock file ${label} has version ${parsed.version}. This action reads versions 1, 2 and 3.`);
+	if (parsed.version !== 3 && Object.values(parsed.skills).some((entry) => "skillFolderHash" in entry)) throw new LockError(`The lock file ${label} is a global lock of an old skills CLI. Update a global skill with the current skills CLI to convert it to version 3.`);
 	return parsed;
 }
 function stringifyLock(lock) {
@@ -7990,6 +8045,8 @@ function stringifyLock(lock) {
 }
 function githubRepo(entry) {
 	if (entry.sourceType !== "github") return void 0;
+	const { sourceUrl } = entry;
+	if (typeof sourceUrl === "string" && /^[a-z+]+:\/\/|^[^/]*@/.test(sourceUrl) && !/^(?:[a-z+]+:\/\/)?(?:[^/@]*@)?(?:www\.)?github\.com(?::\d+)?[/:]/i.test(sourceUrl)) return void 0;
 	const candidates = [entry.sourceUrl, entry.source].filter((value) => typeof value === "string");
 	for (const candidate of candidates) {
 		const [, owner = "", repo = ""] = /^(?:https:\/\/github\.com\/)?([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(candidate) ?? [];
@@ -8072,11 +8129,81 @@ async function readInstalled(workspace, name) {
 function lockedHash(files, entry, version) {
 	return (version === 1 ? legacySkillHash(files) : skillHash(files)) === entry.computedHash;
 }
+async function commitsBetween(github, repo, from, to, dir) {
+	try {
+		const compared = await github.compare(repo, from, to);
+		const touching = dir === "" ? void 0 : await github.pathCommits(repo, to, dir);
+		return {
+			commits: compared.commits.filter((commit) => touching?.has(commit.sha) ?? true).toReversed(),
+			totalCommits: compared.total
+		};
+	} catch {
+		return {};
+	}
+}
+function installedName(entry, name, files) {
+	return typeof entry.skillName === "string" && declaredName(files.find((file) => file.path === "SKILL.md")) !== name ? renameSkill(files, name) : files;
+}
+async function checkGlobalSkill({ github, workspace, archiveAt }, { name, entry, repo, sha }) {
+	const locked = typeof entry.skillFolderHash === "string" ? entry.skillFolderHash : "";
+	const lockedPath = typeof entry.skillPath === "string" && isSafeSkillPath(entry.skillPath) ? entry.skillPath : void 0;
+	const from = commitOf(entry);
+	const isLocked = (hashes, files) => locked !== "" && (hashes.includes(locked) || locked.length === 64 && skillHash(files()) === locked);
+	const atLock = lockedPath === void 0 ? [] : await github.folderHashes(repo, sha, dirOf(lockedPath));
+	const base = {
+		name,
+		entry,
+		repo,
+		from,
+		to: sha
+	};
+	if (locked !== "" && atLock.includes(locked)) return {
+		...base,
+		status: "current"
+	};
+	const archive = await archiveAt(repo, sha);
+	const skillPath = locateSkill(archive, entry, typeof entry.skillName === "string" ? entry.skillName : name);
+	const dir = dirOf(skillPath);
+	const raw = skillFiles(archive, dir, true);
+	const hashes = skillPath === lockedPath ? atLock : await github.folderHashes(repo, sha, dir);
+	if (skillPath === lockedPath && isLocked(hashes, () => raw)) return {
+		...base,
+		status: "current"
+	};
+	const change = {
+		...base,
+		status: "changed",
+		dir,
+		skillPath,
+		latest: hashes[0]
+	};
+	if (from && lockedPath !== void 0) {
+		const old = await archiveAt(repo, from).catch(() => {});
+		if (old?.files.has(lockedPath)) {
+			const before = skillFiles(old, dirOf(lockedPath), true);
+			const oldHashes = await github.folderHashes(repo, from, dirOf(lockedPath)).catch(() => []);
+			return {
+				...change,
+				files: installedName(entry, name, raw),
+				previous: installedName(entry, name, before),
+				baseVerified: isLocked(oldHashes, () => before),
+				...await commitsBetween(github, repo, from, sha, dir)
+			};
+		}
+	}
+	const hashed = (files) => files.filter((file) => isHashedPath(file.path));
+	const installed = await readInstalled(workspace, name);
+	return {
+		...change,
+		files: hashed(installedName(entry, name, raw)),
+		previous: installed && hashed(installed)
+	};
+}
 async function checkSkill(context, { name, entry, repo, sha }) {
 	const archive = await context.archiveAt(repo, sha);
 	const skillPath = locateSkill(archive, entry, typeof entry.skillName === "string" ? entry.skillName : name);
 	const dir = dirOf(skillPath);
-	const named = (files) => typeof entry.skillName === "string" && declaredName(files.find((file) => file.path === "SKILL.md")) !== name ? renameSkill(files, name) : files;
+	const named = (files) => installedName(entry, name, files);
 	const all = skillFiles(archive, dir);
 	const files = named(all.filter((file) => isHashedPath(file.path)));
 	const computedHash = skillHash(files);
@@ -8114,25 +8241,38 @@ async function checkSkill(context, { name, entry, repo, sha }) {
 		previous = named(installed.filter((file) => isHashedPath(file.path)));
 		baseVerified = lockedHash(installed, entry, context.version);
 	}
-	let commits;
-	let totalCommits;
-	if (from) try {
-		const compared = await context.github.compare(repo, from, sha);
-		const touching = dir === "" ? void 0 : await context.github.pathCommits(repo, sha, dir);
-		commits = compared.commits.filter((commit) => touching?.has(commit.sha) ?? true).toReversed();
-		totalCommits = compared.total;
-	} catch {
-		commits = void 0;
-	}
+	const history = from ? await commitsBetween(context.github, repo, from, sha, dir) : {};
 	return {
 		...base,
 		status: "changed",
 		from,
 		previous,
 		baseVerified,
-		commits,
-		totalCommits
+		...history
 	};
+}
+async function checkPin(github, check, pinned, result) {
+	const pin = `The lock pins this skill to commit ${pinned.sha.slice(0, 7)}.`;
+	try {
+		const sha = await github.resolveCommit(pinned.repo, "HEAD");
+		if ((await check({
+			...pinned,
+			sha
+		})).status === "current") return result;
+		const reason = `${pin} The default branch has a different version at commit ${sha.slice(0, 7)}.`;
+		return {
+			...result,
+			status: "pinned",
+			reason
+		};
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		return {
+			...result,
+			status: "pinned",
+			reason: `${pin} The default branch could not be checked: ${reason}`
+		};
+	}
 }
 async function checkSkills(lock, github, workspace, log) {
 	const results = [];
@@ -8149,15 +8289,17 @@ async function checkSkills(lock, github, workspace, log) {
 		version: lock.version,
 		archiveAt
 	};
+	const check = (target) => lock.version === 3 ? checkGlobalSkill(context, target) : checkSkill(context, target);
 	const groups = /* @__PURE__ */ new Map();
 	for (const [name, entry] of Object.entries(lock.skills)) {
 		const repo = githubRepo(entry);
-		if (!repo) {
+		if (!repo || lock.version === 3 && typeof entry.skillPath !== "string") {
+			const reason = repo ? "The lock does not record the path of the skill, so the skills CLI cannot update it. Add the skill again." : "The source is not a repository on github.com.";
 			results.push({
 				name,
 				entry,
 				status: "skipped",
-				reason: "The source is not a GitHub repository."
+				reason
 			});
 			continue;
 		}
@@ -8191,12 +8333,15 @@ async function checkSkills(lock, github, workspace, log) {
 		for (const name of names) {
 			const entry = lock.skills[name] ?? {};
 			try {
-				results.push(await checkSkill(context, {
+				const target = {
 					name,
 					entry,
 					repo,
 					sha
-				}));
+				};
+				const result = await check(target);
+				const isPin = result.status === "current" && isCommit(ref.toLowerCase());
+				results.push(isPin ? await checkPin(github, check, target, result) : result);
 			} catch (error) {
 				const reason = error instanceof Error ? error.message : String(error);
 				results.push({
@@ -8215,6 +8360,31 @@ async function checkSkills(lock, github, workspace, log) {
 function migratedHash(entry, installed) {
 	if (!installed || typeof entry.computedHash !== "string") return "";
 	return legacySkillHash(installed) === entry.computedHash ? skillHash(installed.filter((file) => isHashedPath(file.path))) : "";
+}
+// src/labels.ts
+const LABELS = [{
+	name: "dependencies",
+	color: "0366d6",
+	description: "Updates of a dependency file"
+}, {
+	name: "skills",
+	color: "5319e7",
+	description: "Updates of agent skills"
+}];
+async function addLabels(github, repo, number, log) {
+	const ready = [];
+	for (const label of LABELS) try {
+		await github.ensureLabel(repo, label);
+		ready.push(label.name);
+	} catch {
+		log(`The label ${label.name} does not exist and the token cannot create it, so the action does not add it.`);
+	}
+	if (ready.length === 0) return;
+	try {
+		await github.addLabels(repo, number, ready);
+	} catch {
+		log("The token cannot add labels, so the action adds none.");
+	}
 }
 // node_modules/.pnpm/diff@9.0.0/node_modules/diff/libesm/diff/base.js
 var Diff = class {
@@ -9003,11 +9173,11 @@ function compareLink(result) {
 function skillLink(result, inTable = false) {
 	return result.repo && result.to ? `[${code(result.name, inTable)}](${folderUrl(result.repo, result.to, result.dir ?? "")})` : code(result.name, inTable);
 }
-function sentence(result, lockFile) {
+function sentence(result, { lockFile, global }) {
 	const { repo, from, to } = result;
 	if (!repo || !to) return "";
 	const versions = from ? `from ${commitLink(repo, from)} to ${commitLink(repo, to)}` : `to ${commitLink(repo, to)}`;
-	return `Updates ${skillLink(result)} ${versions} in ${code(lockFile)}.`;
+	return global ? `${skillLink(result)} has an update ${versions}.` : `Updates ${skillLink(result)} ${versions} in ${code(lockFile)}.`;
 }
 function lineCount(change) {
 	if (change.binary) return "binary";
@@ -9026,7 +9196,10 @@ function factLines({ result, facts }) {
 		const keys = facts.frontmatter.map(({ key, status }) => `${code(key)} (${status})`);
 		lines.push(`- ${code("SKILL.md")} frontmatter: ${keys.join(", ")}.`);
 	}
-	if (!result.previous) lines.push(result.from ? "- The pinned version could not be read, so the diff shows the new version in full." : "- The lock does not record the commit of the pinned version, so the diff shows the new version in full.");
+	const { skillPath } = result.entry;
+	if (typeof skillPath === "string" && result.skillPath && skillPath !== result.skillPath) lines.push(`- The skill moved from ${code(skillPath)} to ${code(result.skillPath)}.`);
+	if (!result.previous) lines.push(result.from ? "- The pinned version could not be read, so the diff shows the new version in full." : "- The lock does not record the commit of the installed version, so the diff shows the new version in full.");
+	else if (result.baseVerified === void 0) lines.push("- The lock does not record the commit of the installed version, so the diff starts from the files of the skill in this repository.");
 	else lines.push(result.baseVerified ? "- The previous content matches the hash in the lock." : "- The previous content does not match the hash in the lock, so the diff base can differ from the pinned skill.");
 	return lines;
 }
@@ -9105,6 +9278,7 @@ function table(updates) {
 const STATUS = {
 	changed: "update available",
 	current: "up to date",
+	pinned: "pinned",
 	skipped: "skipped",
 	failed: "not checked"
 };
@@ -9129,20 +9303,32 @@ function compose(updates, results, options, level) {
 	const blocks = [];
 	const failed = results.filter((result) => result.status === "failed");
 	const [first] = updates;
-	if (!first) blocks.push([failed.length > 0 ? `No skill in ${code(options.lockFile)} has an update. ${failed.length} could not be checked.` : `All skills in ${code(options.lockFile)} are up to date.`]);
-	else if (updates.length === 1) blocks.push([sentence(first.result, options.lockFile)]);
-	else blocks.push([`Updates ${updates.length} skills in ${code(options.lockFile)}:`], table(updates));
+	if (!first) blocks.push([results.every((result) => result.status === "current") ? `All skills in ${code(options.lockFile)} are up to date.` : `No skill in ${code(options.lockFile)} has an update to install.`]);
+	else if (updates.length === 1) blocks.push([sentence(first.result, options)]);
+	else {
+		const { length } = updates;
+		blocks.push([options.global ? `${length} skills in ${code(options.lockFile)} have updates:` : `Updates ${length} skills in ${code(options.lockFile)}:`], table(updates));
+	}
 	for (const update of updates) {
-		const lines = updates.length > 1 ? [sentence(update.result, options.lockFile), ""] : [];
+		const lines = updates.length > 1 ? [sentence(update.result, options), ""] : [];
 		blocks.push([...lines, ...factLines(update)], commitsBlock(update, level), changesBlock(update, level));
 	}
 	if (failed.length > 0) blocks.push([`${failed.length} ${failed.length === 1 ? "skill" : "skills"} could not be checked: ${failed.map((result) => code(result.name)).join(", ")}. The table below shows why.`]);
 	blocks.push(overview(results));
 	if (options.upgradesLock) blocks.push([`This pull request also converts ${code(options.lockFile)} to lock version 2, which records the commit of each skill.`]);
-	blocks.push([
+	if (!options.global) blocks.push([
 		"---",
 		"",
 		"The lock file pins the content of each skill. A passing check does not mean that the skill text was reviewed. Read the diff and scan the new version before you merge."
+	]);
+	else if (first) blocks.push([
+		"---",
+		"",
+		"The action does not change the lock file or the skills. To install the updates:",
+		"",
+		"1. Read each diff in this report.",
+		`2. Run ${code("npx skills update -g")} on the computer that has the skills.`,
+		`3. Commit and push ${code(options.lockFile)}.`
 	]);
 	return `${blocks.map((block) => block.join("\n")).join("\n\n")}\n`;
 }
@@ -9191,6 +9377,11 @@ function titleOf(updates) {
 	const plain = `chore(deps): update ${name}`;
 	return plain.length <= TITLE_LIMIT ? plain : "chore(deps): update 1 skill";
 }
+function issueTitleOf(updates) {
+	const [first] = updates;
+	const title = first && `Update global skill ${first.name.replaceAll(/\s+/g, " ")}`;
+	return title && updates.length === 1 && title.length <= TITLE_LIMIT ? title : `Update ${updates.length} global ${updates.length === 1 ? "skill" : "skills"}`;
+}
 function commitMessage(updates) {
 	const lines = updates.map((result) => {
 		const to = result.to ? short(result.to) : "";
@@ -9198,16 +9389,76 @@ function commitMessage(updates) {
 	});
 	return `${titleOf(updates)}\n\n${lines.join("\n")}\n`;
 }
+// src/issue.ts
+const MARKER = /^<!-- update-skills lock=(\S*) updates=(\S*) -->/;
+function updateKey({ name, latest = "" }) {
+	return createHash("sha256").update(`${name}\0${latest}`).digest("hex").slice(0, 16);
+}
+function issueMarker(lockFile, updates) {
+	return `<!-- update-skills lock=${encodeURIComponent(lockFile)} updates=${updates.map((update) => updateKey(update)).join(",")} -->`;
+}
+async function syncIssue(sync) {
+	const { github, repo, results, lockFile, body, log } = sync;
+	const updates = results.filter((result) => result.status === "changed");
+	const author = await github.login();
+	const find = async (state) => (await github.issues(repo, author, state)).flatMap((issue) => {
+		const [, lock, keys = ""] = MARKER.exec(issue.body) ?? [];
+		return issue.author === author && lock === encodeURIComponent(lockFile) ? [{
+			...issue,
+			keys: new Set(keys.split(","))
+		}] : [];
+	}).toSorted((a, b) => a.number - b.number);
+	const closeDuplicates = async (duplicates, kept) => {
+		for (const { number } of duplicates) {
+			await github.updateIssue(repo, number, {
+				state: "closed",
+				state_reason: "not_planned",
+				body: `${issueMarker(lockFile, [])}\nDuplicate of #${kept.number}.\n`
+			});
+			log(`Closed issue #${number}, because it is a duplicate of #${kept.number}.`);
+		}
+	};
+	const [existing, ...duplicates] = await find("open");
+	if (existing) await closeDuplicates(duplicates, existing);
+	if (updates.length === 0) {
+		if (!existing || results.some((result) => result.status === "failed")) return void 0;
+		await github.updateIssue(repo, existing.number, {
+			state: "closed",
+			state_reason: "completed",
+			body
+		});
+		log(`Closed issue #${existing.number}, because the skills are up to date.`);
+		return;
+	}
+	const title = issueTitleOf(updates);
+	if (existing) {
+		await github.updateIssue(repo, existing.number, {
+			title,
+			body
+		});
+		log(`Updated issue #${existing.number}: ${existing.url}`);
+		return existing;
+	}
+	const keys = updates.map((update) => updateKey(update));
+	const dismissed = (await find("closed")).find((issue) => keys.every((key) => issue.keys.has(key)));
+	if (dismissed) {
+		log(`Issue #${dismissed.number} with these updates was closed, so the action does not open it again.`);
+		return;
+	}
+	const created = await github.createIssue(repo, {
+		title,
+		body
+	});
+	const [kept = created, ...later] = await find("open");
+	if (kept.number < created.number) {
+		await closeDuplicates(later, kept);
+		return kept;
+	}
+	await addLabels(github, repo, created.number, log);
+	log(`Opened issue #${created.number}: ${created.url}`);
+	return created;
+}
 // src/pull-request.ts
-const LABELS = [{
-	name: "dependencies",
-	color: "0366d6",
-	description: "Pull requests that update a dependency file"
-}, {
-	name: "skills",
-	color: "5319e7",
-	description: "Pull requests that update agent skills"
-}];
 function branchOf(lockFile) {
 	return `update-skills/${lockFile.split("/").map((part) => part.replace(/^\.+/, "")).filter((part) => part !== "").join("-").replaceAll(/[^A-Za-z0-9._-]+/g, "-").replaceAll(/\.{2,}/g, ".").replace(/\.lock$/, "-lock")}`;
 }
@@ -9216,7 +9467,7 @@ async function nextLock(lock, results, workspace) {
 	const skills = {};
 	for (const [name, entry] of Object.entries(lock.skills)) {
 		const result = byName.get(name);
-		if (result?.status === "changed" || result?.status === "current" && lock.version === 1) skills[name] = {
+		if (result?.status === "changed" || lock.version === 1 && (result?.status === "current" || result?.status === "pinned")) skills[name] = {
 			...entry,
 			skillPath: result.skillPath,
 			computedHash: result.computedHash,
@@ -9256,21 +9507,6 @@ async function treeChanges(lock, results, lockFile, workspace) {
 	}
 	return changes;
 }
-async function addLabels({ github, repo, log }, pull) {
-	const ready = [];
-	for (const label of LABELS) try {
-		await github.ensureLabel(repo, label);
-		ready.push(label.name);
-	} catch {
-		log(`The label ${label.name} does not exist and the token cannot create it. The pull request goes on without it.`);
-	}
-	if (ready.length === 0) return;
-	try {
-		await github.addLabels(repo, pull.number, ready);
-	} catch {
-		log("The token cannot add labels. The pull request goes on without them.");
-	}
-}
 async function syncPullRequest(sync) {
 	const { github, repo, base, baseSha, results, log } = sync;
 	const branch = branchOf(sync.lockFile);
@@ -9308,7 +9544,7 @@ async function syncPullRequest(sync) {
 		title,
 		body: sync.body
 	});
-	await addLabels(sync, pull);
+	await addLabels(github, repo, pull.number, log);
 	log(`${existing ? "Updated" : "Opened"} pull request #${pull.number}: ${pull.url}`);
 	return pull;
 }
@@ -9317,12 +9553,14 @@ function escapeCommand(value) {
 	return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A").replaceAll("##[", "## [");
 }
 const PULL_REQUEST_ACCESS = "The token cannot write the pull request. Give the job the permissions \"contents: write\" and \"pull-requests: write\". In the repository settings, allow GitHub Actions to create pull requests.";
+const ISSUE_ACCESS = "The token cannot write the issue. Give the job the permission \"issues: write\", and make sure that the repository has issues enabled.";
 function explainDenied(help) {
 	return (error) => {
 		if (error instanceof HttpError && [
 			401,
 			403,
-			404
+			404,
+			410
 		].includes(error.status) && !error.limited) throw new Error(`${help} ${error.message}`, { cause: error });
 		throw error;
 	};
@@ -9360,7 +9598,8 @@ async function run(options) {
 		return 1;
 	}
 	const branch = options.ref.startsWith("refs/heads/") ? options.ref.slice(11) : void 0;
-	if (!options.reportOnly && !branch) {
+	const global = lock.version === 3;
+	if (!options.reportOnly && !global && !branch) {
 		log(`::error::${escapeCommand(`A pull request needs a branch to start from, and ${options.ref} is not a branch. Run the workflow on a branch or set report-only to true.`)}`);
 		return 1;
 	}
@@ -9370,16 +9609,28 @@ async function run(options) {
 		if (result.status === "failed") log(`::warning::${escapeCommand(`${result.name} could not be checked. ${result.reason ?? ""}`)}`);
 	}
 	const updates = results.filter((result) => result.status === "changed");
+	const upgradesLock = !options.reportOnly && lock.version === 1 && updates.length > 0;
+	const marker = global ? `${issueMarker(lockFile, updates)}\n` : "";
 	const body = renderReport(results, {
 		lockFile,
-		upgradesLock: !options.reportOnly && lock.version === 1 && updates.length > 0
-	});
+		global,
+		upgradesLock
+	}, BODY_LIMIT - marker.length);
 	const bodyPath = join(options.tempDir, `update-skills-${randomUUID()}.md`);
 	await mkdir(options.tempDir, { recursive: true });
 	await writeFile(bodyPath, body);
 	if (options.summaryFile) await appendFile(options.summaryFile, body);
 	let pull;
-	if (!options.reportOnly && branch) pull = await syncPullRequest({
+	let issue;
+	if (!options.reportOnly && global) issue = await syncIssue({
+		github: options.github,
+		repo: repoOf(options.repository),
+		results,
+		lockFile,
+		body: marker + body,
+		log
+	}).catch(explainDenied(ISSUE_ACCESS));
+	else if (!options.reportOnly && branch) pull = await syncPullRequest({
 		github: options.github,
 		repo: repoOf(options.repository),
 		base: branch,
@@ -9403,7 +9654,9 @@ async function run(options) {
 		"changed-skills": JSON.stringify(changed),
 		"body-path": bodyPath,
 		"pull-request-number": pull ? String(pull.number) : "",
-		"pull-request-url": pull?.url ?? ""
+		"pull-request-url": pull?.url ?? "",
+		"issue-number": issue ? String(issue.number) : "",
+		"issue-url": issue?.url ?? ""
 	});
 	return results.some((result) => result.status === "failed") ? 1 : 0;
 }

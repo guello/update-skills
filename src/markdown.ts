@@ -2,7 +2,7 @@ import type { Result } from './check.ts'
 import { type Facts, type FileChange, INVISIBLE, compareFiles, factsOf } from './diff.ts'
 import type { Repo } from './lock.ts'
 
-const BODY_LIMIT = 65_536
+export const BODY_LIMIT = 65_536
 const TITLE_LIMIT = 72
 const MAX_COMMITS = 30
 const DIFF_OVERHEAD = 400
@@ -17,6 +17,7 @@ interface Update {
 
 interface Options {
   lockFile: string
+  global: boolean
   upgradesLock: boolean
 }
 
@@ -96,13 +97,15 @@ function skillLink(result: Result, inTable = false) {
     : code(result.name, inTable)
 }
 
-function sentence(result: Result, lockFile: string) {
+function sentence(result: Result, { lockFile, global }: Options) {
   const { repo, from, to } = result
   if (!repo || !to) return ''
   const versions = from
     ? `from ${commitLink(repo, from)} to ${commitLink(repo, to)}`
     : `to ${commitLink(repo, to)}`
-  return `Updates ${skillLink(result)} ${versions} in ${code(lockFile)}.`
+  return global
+    ? `${skillLink(result)} has an update ${versions}.`
+    : `Updates ${skillLink(result)} ${versions} in ${code(lockFile)}.`
 }
 
 function lineCount(change: FileChange) {
@@ -133,11 +136,19 @@ function factLines({ result, facts }: Update) {
     const keys = facts.frontmatter.map(({ key, status }) => `${code(key)} (${status})`)
     lines.push(`- ${code('SKILL.md')} frontmatter: ${keys.join(', ')}.`)
   }
+  const { skillPath } = result.entry
+  if (typeof skillPath === 'string' && result.skillPath && skillPath !== result.skillPath) {
+    lines.push(`- The skill moved from ${code(skillPath)} to ${code(result.skillPath)}.`)
+  }
   if (!result.previous) {
     lines.push(
       result.from
         ? '- The pinned version could not be read, so the diff shows the new version in full.'
-        : '- The lock does not record the commit of the pinned version, so the diff shows the new version in full.',
+        : '- The lock does not record the commit of the installed version, so the diff shows the new version in full.',
+    )
+  } else if (result.baseVerified === undefined) {
+    lines.push(
+      '- The lock does not record the commit of the installed version, so the diff starts from the files of the skill in this repository.',
     )
   } else {
     lines.push(
@@ -242,6 +253,7 @@ function table(updates: Update[]) {
 const STATUS = {
   changed: 'update available',
   current: 'up to date',
+  pinned: 'pinned',
   skipped: 'skipped',
   failed: 'not checked',
 }
@@ -270,17 +282,25 @@ function compose(updates: Update[], results: Result[], options: Options, level: 
   const [first] = updates
   if (!first) {
     blocks.push([
-      failed.length > 0
-        ? `No skill in ${code(options.lockFile)} has an update. ${failed.length} could not be checked.`
-        : `All skills in ${code(options.lockFile)} are up to date.`,
+      results.every(result => result.status === 'current')
+        ? `All skills in ${code(options.lockFile)} are up to date.`
+        : `No skill in ${code(options.lockFile)} has an update to install.`,
     ])
   } else if (updates.length === 1) {
-    blocks.push([sentence(first.result, options.lockFile)])
+    blocks.push([sentence(first.result, options)])
   } else {
-    blocks.push([`Updates ${updates.length} skills in ${code(options.lockFile)}:`], table(updates))
+    const { length } = updates
+    blocks.push(
+      [
+        options.global
+          ? `${length} skills in ${code(options.lockFile)} have updates:`
+          : `Updates ${length} skills in ${code(options.lockFile)}:`,
+      ],
+      table(updates),
+    )
   }
   for (const update of updates) {
-    const lines = updates.length > 1 ? [sentence(update.result, options.lockFile), ''] : []
+    const lines = updates.length > 1 ? [sentence(update.result, options), ''] : []
     blocks.push(
       [...lines, ...factLines(update)],
       commitsBlock(update, level),
@@ -298,11 +318,23 @@ function compose(updates: Update[], results: Result[], options: Options, level: 
       `This pull request also converts ${code(options.lockFile)} to lock version 2, which records the commit of each skill.`,
     ])
   }
-  blocks.push([
-    '---',
-    '',
-    'The lock file pins the content of each skill. A passing check does not mean that the skill text was reviewed. Read the diff and scan the new version before you merge.',
-  ])
+  if (!options.global) {
+    blocks.push([
+      '---',
+      '',
+      'The lock file pins the content of each skill. A passing check does not mean that the skill text was reviewed. Read the diff and scan the new version before you merge.',
+    ])
+  } else if (first) {
+    blocks.push([
+      '---',
+      '',
+      'The action does not change the lock file or the skills. To install the updates:',
+      '',
+      '1. Read each diff in this report.',
+      `2. Run ${code('npx skills update -g')} on the computer that has the skills.`,
+      `3. Commit and push ${code(options.lockFile)}.`,
+    ])
+  }
   return `${blocks.map(block => block.join('\n')).join('\n\n')}\n`
 }
 
@@ -342,6 +374,14 @@ export function titleOf(updates: Result[]) {
   if (full.length <= TITLE_LIMIT) return full
   const plain = `chore(deps): update ${name}`
   return plain.length <= TITLE_LIMIT ? plain : 'chore(deps): update 1 skill'
+}
+
+export function issueTitleOf(updates: Result[]) {
+  const [first] = updates
+  const title = first && `Update global skill ${first.name.replaceAll(/\s+/g, ' ')}`
+  return title && updates.length === 1 && title.length <= TITLE_LIMIT
+    ? title
+    : `Update ${updates.length} global ${updates.length === 1 ? 'skill' : 'skills'}`
 }
 
 export function commitMessage(updates: Result[]) {

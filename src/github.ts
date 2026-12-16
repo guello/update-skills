@@ -15,6 +15,21 @@ export interface TreeChange {
   executable?: boolean
 }
 
+export interface Issue {
+  number: number
+  url: string
+  author: string
+  body: string
+}
+
+interface IssueResponse {
+  number: number
+  html_url: string
+  body: string | null
+  user: { login: string } | null
+  pull_request?: unknown
+}
+
 export interface PullRequest {
   number: number
   url: string
@@ -25,6 +40,20 @@ export interface GitHub {
   archive(repo: Repo, sha: string): Promise<Archive>
   compare(repo: Repo, base: string, head: string): Promise<{ commits: Commit[]; total: number }>
   pathCommits(repo: Repo, head: string, path: string): Promise<Set<string>>
+  folderHashes(repo: Repo, sha: string, dir: string): Promise<string[]>
+  login(): Promise<string>
+  issues(repo: Repo, author: string, state: 'open' | 'closed'): Promise<Issue[]>
+  createIssue(repo: Repo, issue: { title: string; body: string }): Promise<Issue>
+  updateIssue(
+    repo: Repo,
+    number: number,
+    issue: {
+      title?: string
+      body?: string
+      state?: 'closed'
+      state_reason?: 'completed' | 'not_planned'
+    },
+  ): Promise<void>
   branchSha(repo: Repo, branch: string): Promise<string | undefined>
   commitTree(repo: Repo, sha: string): Promise<string>
   createTree(repo: Repo, base: string, changes: TreeChange[]): Promise<string>
@@ -51,6 +80,7 @@ export interface GitHub {
 
 const API_TIMEOUT = 60_000
 const ARCHIVE_TIMEOUT = 600_000
+const MAX_ISSUE_PAGES = 10
 const RETRY_DELAYS = [1000, 5000]
 
 export class HttpError extends Error {
@@ -132,6 +162,23 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
     message: item.commit.message,
     date: item.commit.committer?.date ?? '',
   })
+  const toIssue = (item: IssueResponse): Issue => ({
+    number: item.number,
+    url: item.html_url,
+    author: item.user?.login ?? '',
+    body: item.body ?? '',
+  })
+  const trees = new Map<string, Promise<{ folders: Map<string, string>; truncated: boolean }>>()
+  const readTree = async (repo: Repo, sha: string) => {
+    const { tree, truncated } = await json<{
+      tree: { path: string; type: string; sha: string }[]
+      truncated: boolean
+    }>('GET', `${repoPath(repo)}/git/trees/${sha}?recursive=1`)
+    const folders = tree.filter(item => item.type === 'tree')
+    return { folders: new Map(folders.map(item => [item.path, item.sha])), truncated }
+  }
+  const commitTree = async (repo: Repo, sha: string) =>
+    (await json<{ tree: { sha: string } }>('GET', `${repoPath(repo)}/git/commits/${sha}`)).tree.sha
   const missing = async <T>(call: () => Promise<T>) => {
     let result: T | undefined
     try {
@@ -178,9 +225,43 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
           json<{ object: { sha: string } }>('GET', `${repoPath(repo)}/git/ref/heads/${branch}`),
         )
       )?.object.sha,
-    commitTree: async (repo, sha) =>
-      (await json<{ tree: { sha: string } }>('GET', `${repoPath(repo)}/git/commits/${sha}`)).tree
-        .sha,
+    folderHashes: async (repo, sha, dir) => {
+      if (dir === '') return [sha, await commitTree(repo, sha)]
+      const key = `${repo.owner}/${repo.repo}@${sha}`
+      const tree = trees.get(key) ?? readTree(repo, sha)
+      trees.set(key, tree)
+      const { folders, truncated } = await tree
+      const hash = folders.get(dir)
+      if (hash === undefined && truncated) {
+        throw new Error('The source repository has too many files for the GitHub API.')
+      }
+      return hash === undefined ? [] : [hash]
+    },
+    login: async () => {
+      const { data } = await json<{ data?: { viewer?: { login: string } } }>('POST', '/graphql', {
+        query: 'query { viewer { login } }',
+      })
+      if (!data?.viewer) throw new Error('GitHub did not tell which account the token belongs to.')
+      return data.viewer.login
+    },
+    issues: async (repo, author, state) => {
+      const found: Issue[] = []
+      for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+        const items = await json<IssueResponse[]>(
+          'GET',
+          `${repoPath(repo)}/issues?state=${state}&creator=${encodeURIComponent(author)}&sort=updated&direction=desc&per_page=100&page=${page}`,
+        )
+        found.push(...items.filter(item => !item.pull_request).map(item => toIssue(item)))
+        if (items.length < 100) break
+      }
+      return found
+    },
+    createIssue: async (repo, issue) =>
+      toIssue(await json<IssueResponse>('POST', `${repoPath(repo)}/issues`, issue)),
+    updateIssue: async (repo, number, issue) => {
+      await send('PATCH', `${repoPath(repo)}/issues/${number}`, issue)
+    },
+    commitTree,
     createTree: async (repo, base, changes) => {
       const tree = await Promise.all(
         changes.map(async change => {

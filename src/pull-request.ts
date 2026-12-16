@@ -1,17 +1,9 @@
 import { type Result, installedDir, migratedHash, readInstalled } from './check.ts'
 import type { GitHub, PullRequest, TreeChange } from './github.ts'
 import { isHashedPath } from './hash.ts'
+import { addLabels } from './labels.ts'
 import { type Lock, type LockEntry, type Repo, stringifyLock } from './lock.ts'
 import { commitMessage, titleOf } from './markdown.ts'
-
-const LABELS = [
-  {
-    name: 'dependencies',
-    color: '0366d6',
-    description: 'Pull requests that update a dependency file',
-  },
-  { name: 'skills', color: '5319e7', description: 'Pull requests that update agent skills' },
-]
 
 function branchOf(lockFile: string) {
   const slug = lockFile
@@ -31,7 +23,8 @@ async function nextLock(lock: Lock, results: Result[], workspace: string) {
   for (const [name, entry] of Object.entries(lock.skills)) {
     const result = byName.get(name)
     const resolved =
-      result?.status === 'changed' || (result?.status === 'current' && lock.version === 1)
+      result?.status === 'changed' ||
+      (lock.version === 1 && (result?.status === 'current' || result?.status === 'pinned'))
     if (resolved) {
       skills[name] = {
         ...entry,
@@ -95,26 +88,6 @@ interface Sync {
   log: (line: string) => void
 }
 
-async function addLabels({ github, repo, log }: Sync, pull: PullRequest) {
-  const ready: string[] = []
-  for (const label of LABELS) {
-    try {
-      await github.ensureLabel(repo, label)
-      ready.push(label.name)
-    } catch {
-      log(
-        `The label ${label.name} does not exist and the token cannot create it. The pull request goes on without it.`,
-      )
-    }
-  }
-  if (ready.length === 0) return
-  try {
-    await github.addLabels(repo, pull.number, ready)
-  } catch {
-    log('The token cannot add labels. The pull request goes on without them.')
-  }
-}
-
 export async function syncPullRequest(sync: Sync): Promise<PullRequest | undefined> {
   const { github, repo, base, baseSha, results, log } = sync
   const branch = branchOf(sync.lockFile)
@@ -152,7 +125,7 @@ export async function syncPullRequest(sync: Sync): Promise<PullRequest | undefin
   } else {
     pull = await github.createPullRequest(repo, { head: branch, base, title, body: sync.body })
   }
-  await addLabels(sync, pull)
+  await addLabels(github, repo, pull.number, log)
   log(`${existing ? 'Updated' : 'Opened'} pull request #${pull.number}: ${pull.url}`)
   return pull
 }

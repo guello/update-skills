@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,6 +10,7 @@ import {
   type Commit,
   type GitHub,
   HttpError,
+  type Issue,
   type PullRequest,
   type TreeChange,
 } from '../src/github.ts'
@@ -50,6 +52,15 @@ export function sha(seed: string) {
   return seed.repeat(40).slice(0, 40)
 }
 
+export function folderHash(files: Files, folder: string) {
+  const inside = Object.entries(files).filter(([path]) => path.startsWith(`${folder}/`))
+  return inside.length === 0
+    ? undefined
+    : createHash('sha1').update(JSON.stringify(inside)).digest('hex')
+}
+
+export const BOT = 'github-actions[bot]'
+
 export function fakeGitHub(repos: Record<string, FakeRepo>) {
   const writes: string[] = []
   const state: {
@@ -60,7 +71,8 @@ export function fakeGitHub(repos: Record<string, FakeRepo>) {
     closedHead?: string
     branch?: string
     branchTree?: string
-  } = {}
+    issues: (Issue & { title: string; state: string; reason?: string })[]
+  } = { issues: [] }
   const find = ({ owner, repo }: Repo) => {
     const found = repos[`${owner}/${repo}`]
     if (!found) throw new HttpError(404, `GitHub answered 404 for ${owner}/${repo}.`)
@@ -87,6 +99,35 @@ export function fakeGitHub(repos: Record<string, FakeRepo>) {
     },
     pathCommits: repo =>
       Promise.resolve(new Set((find(repo).commits ?? []).map(commit => commit.sha))),
+    folderHashes: (repo, commit, dir) => {
+      const files = find(repo).snapshots[commit] ?? {}
+      const hash = dir === '' ? commit : folderHash(files, dir)
+      return Promise.resolve(hash === undefined ? [] : [hash])
+    },
+    login: () => Promise.resolve(BOT),
+    issues: (_repo, author, wanted) =>
+      Promise.resolve(
+        state.issues
+          .filter(issue => issue.author === author && issue.state === wanted)
+          .map(({ number, url, body }) => ({ number, url, author, body })),
+      ),
+    createIssue: (_repo, { title, body }) => {
+      const number = state.issues.length + 1
+      const issue = {
+        number,
+        url: `https://github.com/acme/app/issues/${number}`,
+        author: BOT,
+        title,
+        body,
+        state: 'open',
+      }
+      state.issues.push(issue)
+      return write('createIssue', issue)
+    },
+    updateIssue: (_repo, number, { state_reason: reason, ...values }) => {
+      Object.assign(state.issues[number - 1] ?? {}, values, reason && { reason })
+      return done('updateIssue')
+    },
     branchSha: () => Promise.resolve(state.branch),
     commitTree: () => Promise.resolve(state.branchTree ?? 'old-tree'),
     createTree: (_repo, _base, changes) => {

@@ -9,6 +9,7 @@ export interface LockEntry {
   skillPath?: unknown
   skillName?: unknown
   computedHash?: unknown
+  skillFolderHash?: unknown
   [key: string]: unknown
 }
 
@@ -62,9 +63,17 @@ export async function readLock(path: string, label: string) {
   if (!isLock(parsed)) {
     throw new LockError(`The lock file ${label} must be an object with "version" and "skills".`)
   }
-  if (parsed.version !== 1 && parsed.version !== 2) {
+  if (![1, 2, 3].includes(parsed.version)) {
     throw new LockError(
-      `The lock file ${label} has version ${parsed.version}. This action reads versions 1 and 2.`,
+      `The lock file ${label} has version ${parsed.version}. This action reads versions 1, 2 and 3.`,
+    )
+  }
+  if (
+    parsed.version !== 3 &&
+    Object.values(parsed.skills).some(entry => 'skillFolderHash' in entry)
+  ) {
+    throw new LockError(
+      `The lock file ${label} is a global lock of an old skills CLI. Update a global skill with the current skills CLI to convert it to version 3.`,
     )
   }
   return parsed
@@ -82,6 +91,12 @@ export function stringifyLock(lock: Lock) {
 
 export function githubRepo(entry: LockEntry): Repo | undefined {
   if (entry.sourceType !== 'github') return undefined
+  const { sourceUrl } = entry
+  const otherHost =
+    typeof sourceUrl === 'string' &&
+    /^[a-z+]+:\/\/|^[^/]*@/.test(sourceUrl) &&
+    !/^(?:[a-z+]+:\/\/)?(?:[^/@]*@)?(?:www\.)?github\.com(?::\d+)?[/:]/i.test(sourceUrl)
+  if (otherHost) return undefined
   const candidates = [entry.sourceUrl, entry.source].filter(value => typeof value === 'string')
   for (const candidate of candidates) {
     const match =
