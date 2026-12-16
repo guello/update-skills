@@ -4,6 +4,7 @@ import { isHashedPath } from './hash.ts'
 import { addLabels } from './labels.ts'
 import { type Lock, type LockEntry, type Repo, stringifyLock } from './lock.ts'
 import { commitMessage, titleOf } from './markdown.ts'
+import { findDismissed } from './marker.ts'
 
 function branchOf(lockFile: string) {
   const slug = lockFile
@@ -95,9 +96,21 @@ export async function syncPullRequest(sync: Sync): Promise<PullRequest | undefin
   const existing = await github.findPullRequest(repo, branch, base)
   if (updates.length === 0) {
     if (!existing || results.some(result => result.status === 'failed')) return undefined
-    await github.updatePullRequest(repo, existing.number, { state: 'closed' })
+    await github.updatePullRequest(repo, existing.number, {
+      state: 'closed',
+      body: sync.body,
+    })
     await github.deleteBranch(repo, branch)
     log(`Closed pull request #${existing.number}, because the skills are up to date.`)
+    return undefined
+  }
+  const dismissed =
+    !existing &&
+    findDismissed(await github.closedPullRequests(repo, branch, base), sync.lockFile, updates)
+  if (dismissed) {
+    log(
+      `Pull request #${dismissed.number} with these updates was closed, so the action does not open it again.`,
+    )
     return undefined
   }
   const tree = await github.createTree(
@@ -107,12 +120,6 @@ export async function syncPullRequest(sync: Sync): Promise<PullRequest | undefin
   )
   const head = await github.branchSha(repo, branch)
   const same = head !== undefined && (await github.commitTree(repo, head)) === tree
-  if (!existing && same && (await github.wasClosed(repo, branch, base, head))) {
-    log(
-      `The pull request with these updates was closed, so the action does not open it again. The branch is ${branch}.`,
-    )
-    return undefined
-  }
   if (!same) {
     const commit = await github.createCommit(repo, tree, baseSha, commitMessage(updates))
     await github.setBranch(repo, branch, commit, head !== undefined)

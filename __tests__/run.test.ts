@@ -192,18 +192,29 @@ describe('run', () => {
     expect((await outputs(options.outputFile))['pull-request-number']).toBe('7')
   })
 
-  it('does not reopen a closed pull request but retries one that was never created', async () => {
+  it('opens a closed pull request again only for new updates', async () => {
+    const options = await setUp('skills-lock.json', V2_LOCK)
+    const { github, state, writes } = fakeGitHub(UPSTREAM)
+    const runOnce = () => run({ ...options, reportOnly: false, github, log: () => {} })
+    await runOnce()
+    const { body = '' } = state.created ?? {}
+    writes.length = 0
+
+    state.closed = [{ number: 7, body }]
+    await runOnce()
+    expect(writes).toEqual([])
+
+    state.closed = [{ number: 7, body: body.replace(/updates=\S+/, 'updates=0123456789abcdef') }]
+    await runOnce()
+    expect(writes).toContain('createPullRequest')
+  })
+
+  it('opens the pull request when an earlier run only made the branch', async () => {
     const options = await setUp('skills-lock.json', V2_LOCK)
     const { github, state, writes } = fakeGitHub(UPSTREAM)
     state.branch = sha('c')
     state.branchTree = 'new-tree'
-    state.closedHead = state.branch
-    const runOnce = () => run({ ...options, reportOnly: false, github, log: () => {} })
-
-    expect(await runOnce()).toBe(0)
-    expect(writes).toEqual(['createTree'])
-    state.closedHead = undefined
-    expect(await runOnce()).toBe(0)
+    await run({ ...options, reportOnly: false, github, log: () => {} })
     expect(writes).toContain('createPullRequest')
   })
 

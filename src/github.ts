@@ -61,7 +61,11 @@ export interface GitHub {
   setBranch(repo: Repo, branch: string, sha: string, exists: boolean): Promise<void>
   deleteBranch(repo: Repo, branch: string): Promise<void>
   findPullRequest(repo: Repo, branch: string, base: string): Promise<PullRequest | undefined>
-  wasClosed(repo: Repo, branch: string, base: string, sha: string): Promise<boolean>
+  closedPullRequests(
+    repo: Repo,
+    branch: string,
+    base: string,
+  ): Promise<{ number: number; body: string }[]>
   createPullRequest(
     repo: Repo,
     pull: { head: string; base: string; title: string; body: string },
@@ -326,12 +330,14 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
       const [pull] = pulls
       return pull && { number: pull.number, url: pull.html_url }
     },
-    wasClosed: async (repo, branch, base, sha) => {
-      const pulls = await json<{ head: { sha: string } }[]>(
+    closedPullRequests: async (repo, branch, base) => {
+      const pulls = await json<{ number: number; body: string | null; merged_at: string | null }[]>(
         'GET',
         `${repoPath(repo)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`,
       )
-      return pulls.some(pull => pull.head.sha === sha)
+      return pulls
+        .filter(pull => !pull.merged_at)
+        .map(({ number, body }) => ({ number, body: body ?? '' }))
     },
     createPullRequest: async (repo, pull) => {
       const created = await json<{ number: number; html_url: string }>(

@@ -4,9 +4,10 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { checkSkills } from './check.ts'
 import { type GitHub, HttpError, type Issue, type PullRequest } from './github.ts'
-import { issueMarker, syncIssue } from './issue.ts'
+import { syncIssue } from './issue.ts'
 import { LockError, type Repo, readLock } from './lock.ts'
 import { BODY_LIMIT, compareLink, renderReport } from './markdown.ts'
+import { markerOf } from './marker.ts'
 import { syncPullRequest } from './pull-request.ts'
 
 export interface RunOptions {
@@ -113,7 +114,7 @@ export async function run(options: RunOptions) {
   }
   const updates = results.filter(result => result.status === 'changed')
   const upgradesLock = !options.reportOnly && lock.version === 1 && updates.length > 0
-  const marker = global ? `${issueMarker(lockFile, updates)}\n` : ''
+  const marker = `${markerOf(lockFile, updates)}\n`
   const body = renderReport(results, { lockFile, global, upgradesLock }, BODY_LIMIT - marker.length)
   const bodyPath = join(options.tempDir, `update-skills-${randomUUID()}.md`)
   await mkdir(options.tempDir, { recursive: true })
@@ -141,7 +142,7 @@ export async function run(options: RunOptions) {
       results,
       lockFile,
       workspace,
-      body,
+      body: marker + body,
       log,
     }).catch(explainDenied(PULL_REQUEST_ACCESS))
   }

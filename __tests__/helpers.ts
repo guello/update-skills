@@ -68,11 +68,11 @@ export function fakeGitHub(repos: Record<string, FakeRepo>) {
     created?: { head: string; base: string; title: string; body: string }
     labels?: string[]
     open?: PullRequest
-    closedHead?: string
+    closed: { number: number; body: string }[]
     branch?: string
     branchTree?: string
     issues: (Issue & { title: string; state: string; reason?: string })[]
-  } = { issues: [] }
+  } = { closed: [], issues: [] }
   const find = ({ owner, repo }: Repo) => {
     const found = repos[`${owner}/${repo}`]
     if (!found) throw new HttpError(404, `GitHub answered 404 for ${owner}/${repo}.`)
@@ -138,7 +138,7 @@ export function fakeGitHub(repos: Record<string, FakeRepo>) {
     setBranch: () => done('setBranch'),
     deleteBranch: () => done('deleteBranch'),
     findPullRequest: () => Promise.resolve(state.open),
-    wasClosed: (_repo, _branch, _base, head) => Promise.resolve(state.closedHead === head),
+    closedPullRequests: () => Promise.resolve(state.closed),
     createPullRequest: (_repo, pull) => {
       state.created = pull
       return write('createPullRequest', { number: 7, url: 'https://github.com/acme/app/pull/7' })

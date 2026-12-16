@@ -197,7 +197,7 @@ The commit of the pull request changes the lock file. When the repository tracks
 
 On each run, the action updates the branch, the title and the body of the open pull request. When all skills are up to date again and no check failed, it closes the pull request and deletes the branch.
 
-When you close the pull request, keep its branch. The action does not open the pull request again while the updates and the base branch stay the same. A new commit in the base branch or in the source repository of a changed skill opens a new pull request.
+When you close the pull request without a merge, the action does not open it again for the same updates. A new update opens a new pull request. The action finds the closed updates in a hidden comment in the first line of the body, so do not remove that line.
 
 ## Issue
 

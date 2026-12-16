@@ -7992,8 +7992,11 @@ function createGitHub(token, api = "https://api.github.com") {
 				url: pull.html_url
 			};
 		},
-		wasClosed: async (repo, branch, base, sha) => {
-			return (await json("GET", `${repoPath(repo)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`)).some((pull) => pull.head.sha === sha);
+		closedPullRequests: async (repo, branch, base) => {
+			return (await json("GET", `${repoPath(repo)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`)).filter((pull) => !pull.merged_at).map(({ number, body }) => ({
+				number,
+				body: body ?? ""
+			}));
 		},
 		createPullRequest: async (repo, pull) => {
 			const created = await json("POST", `${repoPath(repo)}/pulls`, pull);
@@ -9410,31 +9413,36 @@ function commitMessage(updates) {
 	});
 	return `${titleOf(updates)}\n\n${lines.join("\n")}\n`;
 }
-// src/issue.ts
+// src/marker.ts
 const MARKER = /^<!-- update-skills lock=(\S*) updates=(\S*) -->/;
-function updateKey({ name, latest = "" }) {
-	return createHash("sha256").update(`${name}\0${latest}`).digest("hex").slice(0, 16);
+function updateKey({ name, latest, computedHash = "" }) {
+	return createHash("sha256").update(`${name}\0${latest ?? computedHash}`).digest("hex").slice(0, 16);
 }
-function issueMarker(lockFile, updates) {
+function markerOf(lockFile, updates) {
 	return `<!-- update-skills lock=${encodeURIComponent(lockFile)} updates=${updates.map((update) => updateKey(update)).join(",")} -->`;
 }
+function hasMarker(body, lockFile) {
+	return MARKER.exec(body)?.[1] === encodeURIComponent(lockFile);
+}
+function findDismissed(closed, lockFile, updates) {
+	const keys = updates.map((update) => updateKey(update));
+	return closed.find(({ body }) => {
+		const dismissed = new Set(MARKER.exec(body)?.[2]?.split(","));
+		return hasMarker(body, lockFile) && keys.every((key) => dismissed.has(key));
+	});
+}
+// src/issue.ts
 async function syncIssue(sync) {
 	const { github, repo, results, lockFile, body, log } = sync;
 	const updates = results.filter((result) => result.status === "changed");
 	const author = await github.login();
-	const find = async (state) => (await github.issues(repo, author, state)).flatMap((issue) => {
-		const [, lock, keys = ""] = MARKER.exec(issue.body) ?? [];
-		return issue.author === author && lock === encodeURIComponent(lockFile) ? [{
-			...issue,
-			keys: new Set(keys.split(","))
-		}] : [];
-	}).toSorted((a, b) => a.number - b.number);
+	const find = async (state) => (await github.issues(repo, author, state)).filter((issue) => issue.author === author && hasMarker(issue.body, lockFile)).toSorted((a, b) => a.number - b.number);
 	const closeDuplicates = async (duplicates, kept) => {
 		for (const { number } of duplicates) {
 			await github.updateIssue(repo, number, {
 				state: "closed",
 				state_reason: "not_planned",
-				body: `${issueMarker(lockFile, [])}\nDuplicate of #${kept.number}.\n`
+				body: `${markerOf(lockFile, [])}\nDuplicate of #${kept.number}.\n`
 			});
 			log(`Closed issue #${number}, because it is a duplicate of #${kept.number}.`);
 		}
@@ -9460,8 +9468,7 @@ async function syncIssue(sync) {
 		log(`Updated issue #${existing.number}: ${existing.url}`);
 		return existing;
 	}
-	const keys = updates.map((update) => updateKey(update));
-	const dismissed = (await find("closed")).find((issue) => keys.every((key) => issue.keys.has(key)));
+	const dismissed = findDismissed(await find("closed"), lockFile, updates);
 	if (dismissed) {
 		log(`Issue #${dismissed.number} with these updates was closed, so the action does not open it again.`);
 		return;
@@ -9535,19 +9542,22 @@ async function syncPullRequest(sync) {
 	const existing = await github.findPullRequest(repo, branch, base);
 	if (updates.length === 0) {
 		if (!existing || results.some((result) => result.status === "failed")) return void 0;
-		await github.updatePullRequest(repo, existing.number, { state: "closed" });
+		await github.updatePullRequest(repo, existing.number, {
+			state: "closed",
+			body: sync.body
+		});
 		await github.deleteBranch(repo, branch);
 		log(`Closed pull request #${existing.number}, because the skills are up to date.`);
 		return;
 	}
-	const tree = await github.createTree(repo, baseSha, await treeChanges(sync.lock, results, sync.lockFile, sync.workspace));
-	const head = await github.branchSha(repo, branch);
-	const same = head !== void 0 && await github.commitTree(repo, head) === tree;
-	if (!existing && same && await github.wasClosed(repo, branch, base, head)) {
-		log(`The pull request with these updates was closed, so the action does not open it again. The branch is ${branch}.`);
+	const dismissed = !existing && findDismissed(await github.closedPullRequests(repo, branch, base), sync.lockFile, updates);
+	if (dismissed) {
+		log(`Pull request #${dismissed.number} with these updates was closed, so the action does not open it again.`);
 		return;
 	}
-	if (!same) {
+	const tree = await github.createTree(repo, baseSha, await treeChanges(sync.lock, results, sync.lockFile, sync.workspace));
+	const head = await github.branchSha(repo, branch);
+	if (!(head !== void 0 && await github.commitTree(repo, head) === tree)) {
 		const commit = await github.createCommit(repo, tree, baseSha, commitMessage(updates));
 		await github.setBranch(repo, branch, commit, head !== void 0);
 	}
@@ -9631,7 +9641,7 @@ async function run(options) {
 	}
 	const updates = results.filter((result) => result.status === "changed");
 	const upgradesLock = !options.reportOnly && lock.version === 1 && updates.length > 0;
-	const marker = global ? `${issueMarker(lockFile, updates)}\n` : "";
+	const marker = `${markerOf(lockFile, updates)}\n`;
 	const body = renderReport(results, {
 		lockFile,
 		global,
@@ -9660,7 +9670,7 @@ async function run(options) {
 		results,
 		lockFile,
 		workspace,
-		body,
+		body: marker + body,
 		log
 	}).catch(explainDenied(PULL_REQUEST_ACCESS));
 	const changed = updates.map((result) => ({
