@@ -7,6 +7,7 @@ import {
   type SkillFile,
   frontmatter,
   isHashedPath,
+  isLegacyHashedPath,
   legacySkillHash,
   renameSkill,
   skillHash,
@@ -149,10 +150,15 @@ async function checkSkill(
   const files = named(all.filter(file => isHashedPath(file.path)))
   const computedHash = skillHash(files)
   const installed = await readInstalled(context.workspace, name)
+  const ignoredByVersion1 = all.some(
+    file => isHashedPath(file.path) && !isLegacyHashedPath(file.path),
+  )
+  const installedIsSame = () =>
+    skillHash((installed ?? []).filter(file => isHashedPath(file.path))) === computedHash
   const base = { name, entry, repo, to: sha, dir, skillPath, computedHash, files, installed }
   const current =
     context.version === 1
-      ? legacySkillHash(all) === entry.computedHash
+      ? legacySkillHash(all) === entry.computedHash && (!ignoredByVersion1 || installedIsSame())
       : computedHash === entry.computedHash && skillPath === entry.skillPath
   const from = commitOf(entry)
   if (current) return { ...base, status: 'current', from }

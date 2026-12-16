@@ -18,10 +18,13 @@ export interface FileChange {
 export interface Facts {
   scripts: FileChange[]
   added: FileChange[]
+  invisible: FileChange[]
   frontmatter: { key: string; status: FileStatus }[] | 'unreadable' | undefined
 }
 
 const MAX_EDITS = 2000
+export const INVISIBLE =
+  /(?!(?<=\p{Emoji})\uFE0F|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic}))[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu
 
 const SCRIPT_EXTENSIONS = new Set([
   '.bash',
@@ -168,6 +171,9 @@ export function factsOf(
   return {
     scripts: changes.filter(change => change.status !== 'removed' && change.executable),
     added: changes.filter(change => change.status === 'added'),
+    invisible: changes.filter(change =>
+      change.patch.some(line => line.startsWith('+') && line.search(INVISIBLE) !== -1),
+    ),
     frontmatter: frontmatterChanges(previous, next),
   }
 }

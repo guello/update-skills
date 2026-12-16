@@ -45,16 +45,17 @@ export function skillHash(files: SkillFile[]) {
   return hash.digest('hex')
 }
 
+export function isLegacyHashedPath(path: string) {
+  return !path
+    .split('/')
+    .slice(0, -1)
+    .some(part => LEGACY_EXCLUDED_DIRS.has(part))
+}
+
 export function legacySkillHash(files: SkillFile[]) {
   const hash = createHash('sha256')
   const entries = files
-    .filter(
-      file =>
-        !file.path
-          .split('/')
-          .slice(0, -1)
-          .some(part => LEGACY_EXCLUDED_DIRS.has(part)),
-    )
+    .filter(file => isLegacyHashedPath(file.path))
     .toSorted((a, b) => a.path.localeCompare(b.path))
   for (const file of entries) {
     hash.update(file.path)

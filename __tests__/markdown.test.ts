@@ -56,4 +56,22 @@ describe('renderReport', () => {
     expect(body).toContain(`| \`\`a\`b\\|[x](y)<b>.md\`\` | added | +1 -0 |`)
     expect(body).not.toContain('@admin')
   })
+
+  it('shows invisible characters and breaks closing keywords in the diff', () => {
+    const hidden = String.fromCodePoint(0xe0_061, 0x20_2e)
+    const body = renderReport(
+      [
+        changed(
+          'alpha',
+          [file('SKILL.md', 'old\n')],
+          [file('SKILL.md', `a${hidden}b ❤️\nCloses #1\n`)],
+        ),
+      ],
+      options,
+    )
+
+    expect(body).toContain('+a<U+E0061><U+202E>b ❤️')
+    expect(body).toContain('- Files with invisible characters: `SKILL.md`.')
+    expect(body).not.toContain('Closes #1')
+  })
 })

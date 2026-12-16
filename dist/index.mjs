@@ -7708,9 +7708,12 @@ function skillHash(files) {
 	}
 	return hash.digest("hex");
 }
+function isLegacyHashedPath(path) {
+	return !path.split("/").slice(0, -1).some((part) => LEGACY_EXCLUDED_DIRS.has(part));
+}
 function legacySkillHash(files) {
 	const hash = createHash("sha256");
-	const entries = files.filter((file) => !file.path.split("/").slice(0, -1).some((part) => LEGACY_EXCLUDED_DIRS.has(part))).toSorted((a, b) => a.path.localeCompare(b.path));
+	const entries = files.filter((file) => isLegacyHashedPath(file.path)).toSorted((a, b) => a.path.localeCompare(b.path));
 	for (const file of entries) {
 		hash.update(file.path);
 		hash.update(file.content);
@@ -8060,6 +8063,8 @@ async function checkSkill(context, { name, entry, repo, sha }) {
 	const files = named(all.filter((file) => isHashedPath(file.path)));
 	const computedHash = skillHash(files);
 	const installed = await readInstalled(context.workspace, name);
+	const ignoredByVersion1 = all.some((file) => isHashedPath(file.path) && !isLegacyHashedPath(file.path));
+	const installedIsSame = () => skillHash((installed ?? []).filter((file) => isHashedPath(file.path))) === computedHash;
 	const base = {
 		name,
 		entry,
@@ -8071,7 +8076,7 @@ async function checkSkill(context, { name, entry, repo, sha }) {
 		files,
 		installed
 	};
-	const current = context.version === 1 ? legacySkillHash(all) === entry.computedHash : computedHash === entry.computedHash && skillPath === entry.skillPath;
+	const current = context.version === 1 ? legacySkillHash(all) === entry.computedHash && (!ignoredByVersion1 || installedIsSame()) : computedHash === entry.computedHash && skillPath === entry.skillPath;
 	const from = commitOf(entry);
 	if (current) return {
 		...base,
@@ -8797,6 +8802,7 @@ function splitLines(text) {
 }
 // src/diff.ts
 const MAX_EDITS = 2e3;
+const INVISIBLE = /(?!(?<=\p{Emoji})\uFE0F|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic}))[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const SCRIPT_EXTENSIONS = /* @__PURE__ */ new Set([
 	".bash",
 	".bat",
@@ -8923,6 +8929,7 @@ function factsOf(previous, next, changes) {
 	return {
 		scripts: changes.filter((change) => change.status !== "removed" && change.executable),
 		added: changes.filter((change) => change.status === "added"),
+		invisible: changes.filter((change) => change.patch.some((line) => line.startsWith("+") && line.search(INVISIBLE) !== -1)),
 		frontmatter: frontmatterChanges(previous, next)
 	};
 }
@@ -8932,9 +8939,9 @@ const TITLE_LIMIT = 72;
 const MAX_COMMITS = 30;
 const DIFF_OVERHEAD = 400;
 const ZWSP = String.fromCodePoint(8203);
-const CONTROL = /[^\P{Cc}\t]|[\u202A-\u202E\u2066-\u2069]/gu;
+const CONTROL = /[^\P{Cc}\t]/gu;
 function neutralize(value) {
-	return value.replaceAll(CONTROL, "�").replaceAll("@", `@${ZWSP}`).replaceAll(/\b(c)(lose[sd]?)\b|\b(f)(ix(?:e[sd])?)\b|\b(r)(esolve[sd]?)\b/gi, (match) => `${match.slice(0, 1)}${ZWSP}${match.slice(1)}`);
+	return value.replaceAll(CONTROL, "�").replaceAll(INVISIBLE, (match) => `<U+${(match.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`).replaceAll("@", `@${ZWSP}`).replaceAll(/\b(c)(lose[sd]?)\b|\b(f)(ix(?:e[sd])?)\b|\b(r)(esolve[sd]?)\b/gi, (match) => `${match.slice(0, 1)}${ZWSP}${match.slice(1)}`);
 }
 function code(value, inTable = false) {
 	const clean = neutralize(value.replaceAll(/\r?\n|\r/g, " "));
@@ -8945,7 +8952,7 @@ function code(value, inTable = false) {
 	return `${fence}${pad}${inTable ? clean.replaceAll("|", "\\|") : clean}${pad}${fence}`;
 }
 function fenced(lines, info) {
-	const content = lines.map((line) => line.replaceAll(CONTROL, "�")).join("\n");
+	const content = lines.join("\n");
 	const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((run) => run.length));
 	const fence = "`".repeat(Math.max(3, longest + 1));
 	return `${fence}${info}\n${content}\n${fence}`;
@@ -8995,6 +9002,7 @@ function factLines({ result, facts }) {
 	const lines = [];
 	if (facts.scripts.length > 0) lines.push(`- Scripts or executable files: ${fileList(facts.scripts)}.`);
 	if (facts.added.length > 0) lines.push(`- Files added: ${facts.added.map((change) => code(change.path)).join(", ")}.`);
+	if (facts.invisible.length > 0) lines.push(`- Files with invisible characters: ${facts.invisible.map((change) => code(change.path)).join(", ")}.`);
 	if (facts.frontmatter === "unreadable") lines.push(`- ${code("SKILL.md")} frontmatter: the YAML could not be parsed.`);
 	else if (facts.frontmatter) {
 		const keys = facts.frontmatter.map(({ key, status }) => `${code(key)} (${status})`);

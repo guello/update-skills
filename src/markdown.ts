@@ -1,5 +1,5 @@
 import type { Result } from './check.ts'
-import { type Facts, type FileChange, compareFiles, factsOf } from './diff.ts'
+import { type Facts, type FileChange, INVISIBLE, compareFiles, factsOf } from './diff.ts'
 import type { Repo } from './lock.ts'
 
 const BODY_LIMIT = 65_536
@@ -7,7 +7,7 @@ const TITLE_LIMIT = 72
 const MAX_COMMITS = 30
 const DIFF_OVERHEAD = 400
 const ZWSP = String.fromCodePoint(0x20_0b)
-const CONTROL = /[^\P{Cc}\t]|[\u202A-\u202E\u2066-\u2069]/gu
+const CONTROL = /[^\P{Cc}\t]/gu
 
 interface Update {
   result: Result
@@ -28,6 +28,10 @@ interface Level {
 function neutralize(value: string) {
   return value
     .replaceAll(CONTROL, '�')
+    .replaceAll(
+      INVISIBLE,
+      match => `<U+${(match.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}>`,
+    )
     .replaceAll('@', `@${ZWSP}`)
     .replaceAll(
       /\b(c)(lose[sd]?)\b|\b(f)(ix(?:e[sd])?)\b|\b(r)(esolve[sd]?)\b/gi,
@@ -48,7 +52,7 @@ function code(value: string, inTable = false) {
 }
 
 function fenced(lines: string[], info: string) {
-  const content = lines.map(line => line.replaceAll(CONTROL, '�')).join('\n')
+  const content = lines.join('\n')
   const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map(run => run.length))
   const fence = '`'.repeat(Math.max(3, longest + 1))
   return `${fence}${info}\n${content}\n${fence}`
@@ -117,6 +121,11 @@ function factLines({ result, facts }: Update) {
   }
   if (facts.added.length > 0) {
     lines.push(`- Files added: ${facts.added.map(change => code(change.path)).join(', ')}.`)
+  }
+  if (facts.invisible.length > 0) {
+    lines.push(
+      `- Files with invisible characters: ${facts.invisible.map(change => code(change.path)).join(', ')}.`,
+    )
   }
   if (facts.frontmatter === 'unreadable') {
     lines.push(`- ${code('SKILL.md')} frontmatter: the YAML could not be parsed.`)
