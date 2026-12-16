@@ -7887,10 +7887,21 @@ function createGitHub(token, api = "https://api.github.com") {
 	};
 	return {
 		resolveCommit: async (repo, ref) => (await (await request("GET", `${repoPath(repo)}/commits/${encodeURIComponent(ref)}`, void 0, { accept: "application/vnd.github.sha" })).text()).trim(),
-		archive: async (repo, sha) => {
-			const response = await request("GET", `${repoPath(repo)}/tarball/${sha}`, void 0, { timeout: ARCHIVE_TIMEOUT });
-			if (!response.body) throw new Error(`GitHub sent no archive for ${repo.owner}/${repo.repo}.`);
-			return readArchive(response.body);
+		archive: (repo, sha) => {
+			const attempt = async (delays) => {
+				const [delay, ...rest] = delays;
+				const { body } = await request("GET", `${repoPath(repo)}/tarball/${sha}`, void 0, { timeout: ARCHIVE_TIMEOUT });
+				if (!body) throw new Error(`GitHub sent no archive for ${repo.owner}/${repo.repo}.`);
+				try {
+					return await readArchive(body);
+				} catch (error) {
+					if (!(error instanceof TypeError && error.cause instanceof Error)) throw error;
+					if (delay === void 0) throw new Error("The download of the archive was interrupted.", { cause: error });
+				}
+				await setTimeout$1(delay);
+				return attempt(rest);
+			};
+			return attempt(RETRY_DELAYS);
 		},
 		compare: async (repo, base, head) => {
 			const result = await json("GET", `${repoPath(repo)}/compare/${base}...${head}`);

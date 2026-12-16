@@ -287,7 +287,7 @@ The diff base depends on the lock version:
 - For a global skill in the root folder of its repository, each new commit is an update, like in the skills CLI.
 - In a project lock, the check of a skill fails when the skill folder contains a link. For a global lock, the report lists the link and its target, but not the content of the target.
 - The check of a skill fails when the files in the tarball are larger than 256 MiB in total. It also fails when the tarball has more than 100,000 entries.
-- A request to the GitHub API stops after 1 minute, and the download of a tarball stops after 10 minutes. The action tries a failed read 2 more times.
+- A request to the GitHub API stops after 1 minute, and the download of a tarball stops after 10 minutes. The action tries a failed read or an interrupted download 2 more times.
 - When a file has more than 2,000 changed lines, the diff shows the full old file and the full new file.
 - The report lists 30 commits at most. The compare view shows all commits.
 - When the body is longer than the limit of GitHub, the action shortens the diffs first and tells you. The table, the file lists and the compare links stay complete.

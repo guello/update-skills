@@ -198,12 +198,26 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
           })
         ).text()
       ).trim(),
-    archive: async (repo, sha) => {
-      const response = await request('GET', `${repoPath(repo)}/tarball/${sha}`, undefined, {
-        timeout: ARCHIVE_TIMEOUT,
-      })
-      if (!response.body) throw new Error(`GitHub sent no archive for ${repo.owner}/${repo.repo}.`)
-      return readArchive(response.body)
+    archive: (repo, sha) => {
+      const attempt = async (delays: number[]): Promise<Archive> => {
+        const [delay, ...rest] = delays
+        const response = await request('GET', `${repoPath(repo)}/tarball/${sha}`, undefined, {
+          timeout: ARCHIVE_TIMEOUT,
+        })
+        const { body } = response
+        if (!body) throw new Error(`GitHub sent no archive for ${repo.owner}/${repo.repo}.`)
+        try {
+          return await readArchive(body)
+        } catch (error) {
+          if (!(error instanceof TypeError && error.cause instanceof Error)) throw error
+          if (delay === undefined) {
+            throw new Error('The download of the archive was interrupted.', { cause: error })
+          }
+        }
+        await sleep(delay)
+        return attempt(rest)
+      }
+      return attempt(RETRY_DELAYS)
     },
     compare: async (repo, base, head) => {
       const result = await json<{ commits: CommitResponse[]; total_commits: number }>(
