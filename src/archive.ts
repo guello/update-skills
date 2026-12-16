@@ -56,6 +56,7 @@ export function skillFiles(archive: Archive, dir: string, showLinks = false): Sk
     path,
     content: Buffer.from(target),
     executable: false,
+    link: target,
   }))
   return [...archive.files.values(), ...links]
     .filter(file => inside(file.path))
@@ -63,5 +64,6 @@ export function skillFiles(archive: Archive, dir: string, showLinks = false): Sk
       path: file.path.slice(prefix.length),
       content: file.content,
       executable: file.executable,
+      link: file.link,
     }))
 }

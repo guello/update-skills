@@ -130,6 +130,12 @@ function factLines({ result, facts }: Update) {
       `- Files with invisible characters: ${facts.invisible.map(change => code(change.path)).join(', ')}.`,
     )
   }
+  if (facts.links.length > 0) {
+    const links = facts.links.map(({ path, link = '' }) => `${code(path)} to ${code(link)}`)
+    lines.push(
+      `- Links: ${links.join(', ')}. The report does not show the content of a link target.`,
+    )
+  }
   if (facts.frontmatter === 'unreadable') {
     lines.push(`- ${code('SKILL.md')} frontmatter: the YAML could not be parsed.`)
   } else if (facts.frontmatter) {
@@ -156,6 +162,9 @@ function factLines({ result, facts }: Update) {
         ? '- The previous content matches the hash in the lock.'
         : '- The previous content does not match the hash in the lock, so the diff base can differ from the pinned skill.',
     )
+  }
+  if (result.latest) {
+    lines.push(`- Expected ${code('skillFolderHash')} after the update: ${code(result.latest)}.`)
   }
   return lines
 }
@@ -332,7 +341,8 @@ function compose(updates: Update[], results: Result[], options: Options, level: 
       '',
       '1. Read each diff in this report.',
       `2. Run ${code('npx skills update -g')} on the computer that has the skills.`,
-      `3. Commit and push ${code(options.lockFile)}.`,
+      `3. In ${code(options.lockFile)}, compare the ${code('skillFolderHash')} of each updated skill with the hash in this report. A different hash shows that the CLI installed a newer version. Read that version before you use the skill.`,
+      `4. Commit and push ${code(options.lockFile)}.`,
     ])
   }
   return `${blocks.map(block => block.join('\n')).join('\n\n')}\n`

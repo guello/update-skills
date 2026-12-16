@@ -10,6 +10,7 @@ export interface FileChange {
   status: FileStatus
   binary: boolean
   executable: boolean
+  link?: string
   additions: number
   deletions: number
   patch: string[]
@@ -19,6 +20,7 @@ export interface Facts {
   scripts: FileChange[]
   added: FileChange[]
   invisible: FileChange[]
+  links: FileChange[]
   frontmatter: { key: string; status: FileStatus }[] | 'unreadable' | undefined
 }
 
@@ -102,7 +104,8 @@ export function compareFiles(previous: SkillFile[] | undefined, next: SkillFile[
       old &&
       current &&
       old.content.equals(current.content) &&
-      old.executable === current.executable
+      old.executable === current.executable &&
+      old.link === current.link
     ) {
       continue
     }
@@ -113,16 +116,20 @@ export function compareFiles(previous: SkillFile[] | undefined, next: SkillFile[
       status,
       binary: isBinary(old) || isBinary(current),
       executable: current ? isScript(current) : false,
+      link: current?.link,
       additions,
       deletions,
       patch: lines,
     })
   }
   for (const removed of changes.filter(change => change.status === 'removed')) {
-    const content = before.get(removed.path)?.content
+    const old = before.get(removed.path)
     const added = changes.find(
       change =>
-        change.status === 'added' && content && after.get(change.path)?.content.equals(content),
+        change.status === 'added' &&
+        old &&
+        change.link === old.link &&
+        after.get(change.path)?.content.equals(old.content),
     )
     if (!added) continue
     changes.splice(changes.indexOf(removed), 1)
@@ -174,6 +181,7 @@ export function factsOf(
     invisible: changes.filter(change =>
       change.patch.some(line => line.startsWith('+') && line.search(INVISIBLE) !== -1),
     ),
+    links: changes.filter(change => change.link !== undefined),
     frontmatter: frontmatterChanges(previous, next),
   }
 }

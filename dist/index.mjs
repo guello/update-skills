@@ -7789,12 +7789,14 @@ function skillFiles(archive, dir, showLinks = false) {
 	const links = [...archive.links].map(([path, target]) => ({
 		path,
 		content: Buffer.from(target),
-		executable: false
+		executable: false,
+		link: target
 	}));
 	return [...archive.files.values(), ...links].filter((file) => inside(file.path)).map((file) => ({
 		path: file.path.slice(prefix.length),
 		content: file.content,
-		executable: file.executable
+		executable: file.executable,
+		link: file.link
 	}));
 }
 // src/github.ts
@@ -9057,7 +9059,7 @@ function compareFiles(previous, next) {
 	for (const path of paths) {
 		const old = before.get(path);
 		const current = after.get(path);
-		if (old && current && old.content.equals(current.content) && old.executable === current.executable) continue;
+		if (old && current && old.content.equals(current.content) && old.executable === current.executable && old.link === current.link) continue;
 		const status = !old ? "added" : !current ? "removed" : "modified";
 		const { lines, additions, deletions } = patchOf(path, old, current);
 		changes.push({
@@ -9065,14 +9067,15 @@ function compareFiles(previous, next) {
 			status,
 			binary: isBinary(old) || isBinary(current),
 			executable: current ? isScript(current) : false,
+			link: current?.link,
 			additions,
 			deletions,
 			patch: lines
 		});
 	}
 	for (const removed of changes.filter((change) => change.status === "removed")) {
-		const content = before.get(removed.path)?.content;
-		const added = changes.find((change) => change.status === "added" && content && after.get(change.path)?.content.equals(content));
+		const old = before.get(removed.path);
+		const added = changes.find((change) => change.status === "added" && old && change.link === old.link && after.get(change.path)?.content.equals(old.content));
 		if (!added) continue;
 		changes.splice(changes.indexOf(removed), 1);
 		Object.assign(added, {
@@ -9118,6 +9121,7 @@ function factsOf(previous, next, changes) {
 		scripts: changes.filter((change) => change.status !== "removed" && change.executable),
 		added: changes.filter((change) => change.status === "added"),
 		invisible: changes.filter((change) => change.patch.some((line) => line.startsWith("+") && line.search(INVISIBLE) !== -1)),
+		links: changes.filter((change) => change.link !== void 0),
 		frontmatter: frontmatterChanges(previous, next)
 	};
 }
@@ -9191,6 +9195,10 @@ function factLines({ result, facts }) {
 	if (facts.scripts.length > 0) lines.push(`- Scripts or executable files: ${fileList(facts.scripts)}.`);
 	if (facts.added.length > 0) lines.push(`- Files added: ${facts.added.map((change) => code(change.path)).join(", ")}.`);
 	if (facts.invisible.length > 0) lines.push(`- Files with invisible characters: ${facts.invisible.map((change) => code(change.path)).join(", ")}.`);
+	if (facts.links.length > 0) {
+		const links = facts.links.map(({ path, link = "" }) => `${code(path)} to ${code(link)}`);
+		lines.push(`- Links: ${links.join(", ")}. The report does not show the content of a link target.`);
+	}
 	if (facts.frontmatter === "unreadable") lines.push(`- ${code("SKILL.md")} frontmatter: the YAML could not be parsed.`);
 	else if (facts.frontmatter) {
 		const keys = facts.frontmatter.map(({ key, status }) => `${code(key)} (${status})`);
@@ -9201,6 +9209,7 @@ function factLines({ result, facts }) {
 	if (!result.previous) lines.push(result.from ? "- The pinned version could not be read, so the diff shows the new version in full." : "- The lock does not record the commit of the installed version, so the diff shows the new version in full.");
 	else if (result.baseVerified === void 0) lines.push("- The lock does not record the commit of the installed version, so the diff starts from the files of the skill in this repository.");
 	else lines.push(result.baseVerified ? "- The previous content matches the hash in the lock." : "- The previous content does not match the hash in the lock, so the diff base can differ from the pinned skill.");
+	if (result.latest) lines.push(`- Expected ${code("skillFolderHash")} after the update: ${code(result.latest)}.`);
 	return lines;
 }
 function commitsBlock({ result }, level) {
@@ -9328,7 +9337,8 @@ function compose(updates, results, options, level) {
 		"",
 		"1. Read each diff in this report.",
 		`2. Run ${code("npx skills update -g")} on the computer that has the skills.`,
-		`3. Commit and push ${code(options.lockFile)}.`
+		`3. In ${code(options.lockFile)}, compare the ${code("skillFolderHash")} of each updated skill with the hash in this report. A different hash shows that the CLI installed a newer version. Read that version before you use the skill.`,
+		`4. Commit and push ${code(options.lockFile)}.`
 	]);
 	return `${blocks.map((block) => block.join("\n")).join("\n\n")}\n`;
 }

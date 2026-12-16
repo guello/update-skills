@@ -201,7 +201,7 @@ When you close the pull request, keep its branch. The action does not open the p
 
 ## Issue
 
-The action opens one issue for each global lock file. The issue has the same report as a pull request, and the steps to install the updates: run `npx skills update -g`, then commit and push the lock file.
+The action opens one issue for each global lock file. The issue has the same report as a pull request, and the steps to install the updates: run `npx skills update -g`, compare the hashes, then commit and push the lock file. The CLI installs the newest version, which can be newer than the version in the issue. The hashes show this difference.
 
 - On each run, the action updates the title and the body of the open issue.
 - When no skill has an update and no check failed, the action closes the issue.
@@ -285,7 +285,7 @@ The diff base depends on the lock version:
 - The action skips a skill whose source is not a repository on github.com.
 - The action skips a global skill without a `skillPath`, because the skills CLI cannot update it. Add the skill again to record the path.
 - For a global skill in the root folder of its repository, each new commit is an update, like in the skills CLI.
-- In a project lock, the check of a skill fails when the skill folder contains a link. For a global lock, the diff shows the target of the link.
+- In a project lock, the check of a skill fails when the skill folder contains a link. For a global lock, the report lists the link and its target, but not the content of the target.
 - The check of a skill fails when the files in the tarball are larger than 256 MiB in total. It also fails when the tarball has more than 100,000 entries.
 - A request to the GitHub API stops after 1 minute, and the download of a tarball stops after 10 minutes. The action tries a failed read 2 more times.
 - When a file has more than 2,000 changed lines, the diff shows the full old file and the full new file.

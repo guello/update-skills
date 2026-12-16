@@ -57,6 +57,17 @@ describe('renderReport', () => {
     expect(body).not.toContain('@admin')
   })
 
+  it('names a file that became a link', () => {
+    const before = file('notes.md', '../../secret')
+    const body = renderReport([changed('alpha', [before], [{ ...before, link: '../../secret' }])], {
+      ...options,
+      global: true,
+    })
+
+    expect(body).toContain('- Links: `notes.md` to `../../secret`.')
+    expect(body).toContain('| `notes.md` | modified |')
+  })
+
   it('shows invisible characters and breaks closing keywords in the diff', () => {
     const hidden = String.fromCodePoint(0xe0_061, 0x20_2e)
     const body = renderReport(

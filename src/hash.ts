@@ -6,6 +6,7 @@ export interface SkillFile {
   path: string
   content: Buffer
   executable: boolean
+  link?: string
 }
 
 const EXCLUDED_FILES = new Set(['metadata.json'])
