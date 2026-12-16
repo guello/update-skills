@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
+import { setTimeout as setTimeout$1 } from "node:timers/promises";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { constants } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
@@ -7794,6 +7795,7 @@ function skillFiles(archive, dir) {
 // src/github.ts
 const API_TIMEOUT = 6e4;
 const ARCHIVE_TIMEOUT = 6e5;
+const RETRY_DELAYS = [1e3, 5e3];
 var HttpError = class extends Error {
 	name = "HttpError";
 	status;
@@ -7813,12 +7815,26 @@ function createGitHub(token, api = "https://api.github.com") {
 		};
 		if (token) headers.authorization = `Bearer ${token}`;
 		if (body !== void 0) headers["content-type"] = "application/json";
-		const response = await fetch(`${api}${path}`, {
-			method,
-			headers,
-			body: body === void 0 ? void 0 : JSON.stringify(body),
-			signal: AbortSignal.timeout(timeout)
-		});
+		const attempt = async (delays) => {
+			const [delay, ...rest] = method === "GET" ? delays : [];
+			try {
+				const answer = await fetch(`${api}${path}`, {
+					method,
+					headers,
+					body: body === void 0 ? void 0 : JSON.stringify(body),
+					signal: AbortSignal.timeout(timeout)
+				});
+				if (answer.status < 500 || delay === void 0) return answer;
+				await answer.body?.cancel();
+			} catch (error) {
+				const cause = error instanceof TypeError && error.cause instanceof Error && error.cause;
+				if (!cause) throw error;
+				if (delay === void 0) throw new Error(`The connection to GitHub failed: ${cause.message}`, { cause: error });
+			}
+			await setTimeout$1(delay);
+			return attempt(rest);
+		};
+		const response = await attempt(RETRY_DELAYS);
 		if (!response.ok) {
 			await response.body?.cancel();
 			const limited = response.status === 429 || response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0";

@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+
 import { type Archive, readArchive } from './archive.ts'
 import type { Repo } from './lock.ts'
 
@@ -49,6 +51,7 @@ export interface GitHub {
 
 const API_TIMEOUT = 60_000
 const ARCHIVE_TIMEOUT = 600_000
+const RETRY_DELAYS = [1000, 5000]
 
 export class HttpError extends Error {
   override readonly name = 'HttpError'
@@ -81,12 +84,28 @@ export function createGitHub(token: string, api = 'https://api.github.com'): Git
     }
     if (token) headers.authorization = `Bearer ${token}`
     if (body !== undefined) headers['content-type'] = 'application/json'
-    const response = await fetch(`${api}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
-    })
+    const attempt = async (delays: number[]): Promise<Response> => {
+      const [delay, ...rest] = method === 'GET' ? delays : []
+      try {
+        const answer = await fetch(`${api}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(timeout),
+        })
+        if (answer.status < 500 || delay === undefined) return answer
+        await answer.body?.cancel()
+      } catch (error) {
+        const cause = error instanceof TypeError && error.cause instanceof Error && error.cause
+        if (!cause) throw error
+        if (delay === undefined) {
+          throw new Error(`The connection to GitHub failed: ${cause.message}`, { cause: error })
+        }
+      }
+      await sleep(delay)
+      return attempt(rest)
+    }
+    const response = await attempt(RETRY_DELAYS)
     if (!response.ok) {
       await response.body?.cancel()
       const limited =
